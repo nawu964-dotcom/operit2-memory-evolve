@@ -1,0 +1,132 @@
+# 记忆进化 · Memory Evolve
+
+**让 Operit2 里的 AI 记住你、管住待办，还能自己把进展写成日志。**
+
+五轨长期记忆（用户档案 / 全局记忆 / 项目关键记忆 / 项目日志 / 每日日志）+ 四轨待办 + 记忆审查确认队列，带一个简易设置页。
+
+> Operit2 插件 · `com.operit.memory_evolve` · ToolPkg API 2.0.1 · MIT
+
+移植自 [dsh-memory-evolve](https://github.com/csyangwen/dsh-memory-evolve) 的一期功能（DeepSeek Harness 版）。
+
+---
+
+## 下载
+
+- **最新版 [v0.2.0](https://github.com/nawu964-dotcom/operit2-memory-evolve/releases/download/v0.2.0/com.operit.memory_evolve-0.2.0.toolpkg)** — `com.operit.memory_evolve-0.2.0.toolpkg`
+- 全部版本：[Releases](https://github.com/nawu964-dotcom/operit2-memory-evolve/releases)
+
+SHA256 与字节数写在对应 Release 说明里。
+
+## 解决什么问题
+
+AI 的对话是一次性的：换个会话、隔一天，它就忘了你是谁、上次定过什么。
+
+这个插件让 AI 有一套自己的“笔记本”：
+
+- **用户档案**：你是谁、什么偏好、沟通习惯——每轮都看得到
+- **全局事实**：环境、工具、通用约定
+- **项目关键记忆**：当前项目的约定、决策、架构、踩坑，自动注入上下文；AI 想往里写必须先问你
+- **项目日志 / 每日日志**：每轮进展自动记，不占上下文，需要时让 AI 去搜
+
+## 功能
+
+- **五轨记忆**：`user` / `memory` / `key` / `project` / `daily`。条目以 `§` 分隔、自动盖日期戳，写入带提示注入扫描；`replace` / `remove` 要求唯一子串匹配，手工改过的文件拒绝整文件重写（漂移保护）。
+- **跨轨搜索**：`memory action=search filter=关键词` 一次扫描五个轨和三份归档，返回所在轨与条目。
+- **系统提示快照注入**：`user` / `memory` / `key` 自动注入系统提示；同时列出“需要关注的待办”（逾期 / 今日到期 / 当前项目未完成）。`project` 与 `daily` 不注入，避免每轮改动破坏提示缓存。
+- **四轨待办（dtodo）**：`life` / `work` / `project` / `daily`，四象限、截止日期、状态、分类；默认列表只给需要关注的那几条。
+- **自动日志总结**：AI 回复落盘后入队，60 秒宿主时钟让模型生成一句进展，追加到项目日志与每日日志；队列持久化，失败可在设置页重试。
+- **记忆审查队列**：AI 写 `key` 轨先进待确认队列（`SUGGESTIONS.jsonl`），你在设置页采纳 / 归档 / 拒绝才真正写入。
+- **简易设置页**：开关（快照注入 / 记忆审查 / 待办 / 自动日志总结）、各轨条目数、记忆内容浏览与逐条删除、待确认队列操作。
+
+## 工具
+
+| 工具 | 说明 |
+| --- | --- |
+| `memory` | 五轨记忆读写：`add / replace / remove / archive / list / expand / search` |
+| `dtodo` | 四轨待办：`list / add / done / update / remove` |
+| `memory_review` | 待确认队列：`list / approve / archive / reject / done` |
+
+## 数据位置
+
+`ToolPkg.getSpaceDataDir()/memory_evolve/`
+
+```text
+MEMORY.md / USER.md / MEMORY-archive.md / USER-archive.md
+daily/YYYY-MM-DD.md            每日日志
+projects/<hash>/KEY.md         项目关键记忆（注入）
+projects/<hash>/MEMORY.md      项目日志（不注入）
+projects/<hash>/TODOS.md       项目待办
+TODOS-life.md / TODOS-work.md
+daily/YYYY-MM-DD.todo.md       当日待办
+SUGGESTIONS.jsonl              待确认队列
+```
+
+没有绑定工作区的会话共用 `projects/_local/`。
+
+## v0.2.0 更新内容
+
+### 新增
+
+1. **跨轨搜索**：`memory action=search filter=关键词`，同时扫五轨与三份归档。
+2. **到期待办进快照**：系统提示新增“需要关注的待办”小节（逾期 / 今日到期 / 当前项目未完成）。
+3. **记忆浏览与编辑页**：设置页可逐轨查看条目并删除（五轨 + 三份归档）。
+4. **自动日志总结**：回复落盘 → 入队 → 60 秒时钟模型总结 → 写入项目日志与每日日志，失败可重试。
+5. **插件图标**：新增 `resources/logo.svg`（记忆云 + 新生芽 + `§` 徽章）。
+
+### 修复
+
+1. **工作区绑定**：从提示 hook 的 `metadata.workspacePath` / `outputPath` 取路径（原先取空，所有会话都落 `_local`）。
+
+## 已知边界（没做的功能）
+
+原插件其余部分暂未移植，本插件**不提供**：
+
+- 记忆同步（git 分支共享）
+- 技能管理（Operit2 自带 Skill 体系）
+- 书签、从任意轮分支、上下文占用提醒
+- 多会话协作房间、会话广播、外部 AI 派单
+- 会话评审（Advisor）、无限画布、IM 渠道通知
+
+## 构建与测试
+
+```bash
+cd plugins/packages/external/com.operit.memory_evolve
+tsc -p tsconfig.json          # 产物 → dist/
+node tests/core.test.js       # 存储/待办/快照断言
+node tests/runtime.test.js    # 搜索/浏览/删除断言
+cd ../../../.. && python3 build_toolpkg.py   # 打包并校验文档版本一致
+```
+
+`.toolpkg` 内 `manifest.json` 与 `dist/main.js` 必须在 **zip 根目录**。
+
+## 版本号规则
+
+三处必须完全一致：
+
+| 位置 | 形式 |
+| --- | --- |
+| `manifest.json` → `version` | `0.2.0` |
+| git tag | `v0.2.0` |
+| Release 附件名 | `com.operit.memory_evolve-0.2.0.toolpkg` |
+
+自查：
+
+```bash
+grep -m1 '"version"' plugins/packages/external/com.operit.memory_evolve/manifest.json
+git tag --list | sort -V | tail -1
+ls artifacts/*.toolpkg
+```
+
+## 插件列表
+
+| 插件 | ID | 版本 | 说明 |
+| --- | --- | --- | --- |
+| [记忆进化](plugins/packages/external/com.operit.memory_evolve/README.md) | `com.operit.memory_evolve` | 0.2.0 | 五轨长期记忆、四轨待办与记忆审查队列 |
+
+## 反馈
+
+欢迎在 [Issue](https://github.com/nawu964-dotcom/operit2-memory-evolve/issues) 里提建议、报问题，或者在插件市场留言，我会看。
+
+## 许可证
+
+MIT
