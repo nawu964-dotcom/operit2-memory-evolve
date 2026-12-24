@@ -1,0 +1,249 @@
+"use strict";
+Object.defineProperty(exports, "__esModule", { value: true });
+exports.default = Settings;
+const IPC_SETTINGS = "memory_evolve.settings";
+const IPC_REVIEW = "memory_evolve.review";
+const IPC_BROWSE = "memory_evolve.browse";
+const TRACKS = [
+    { key: "memory", label: "全局记忆" },
+    { key: "user", label: "用户档案" },
+    { key: "key", label: "项目关键记忆" },
+    { key: "project", label: "项目日志" },
+    { key: "daily", label: "每日日志" },
+];
+/** Simple settings, memory browser and review queue page for Memory Evolve. */
+function Settings(ctx) {
+    const { UI, Modifier: M } = ctx;
+    const colors = ctx.MaterialTheme.colorScheme;
+    const [memory, setMemory] = ctx.useState("memory-enabled", true);
+    const [review, setReview] = ctx.useState("review-enabled", true);
+    const [todo, setTodo] = ctx.useState("todo-enabled", true);
+    const [autoSummary, setAutoSummary] = ctx.useState("auto-summary", true);
+    const [view, setView] = ctx.useState("view", null);
+    const [items, setItems] = ctx.useState("items", []);
+    const [track, setTrack] = ctx.useState("track", "");
+    const [trackEntries, setTrackEntries] = ctx.useState("track-entries", []);
+    const [archived, setArchived] = ctx.useState("archived", false);
+    const [notice, setNotice] = ctx.useState("notice", "");
+    const [error, setError] = ctx.useState("error", "");
+    const [busy, setBusy] = ctx.useState("busy", false);
+    async function load() {
+        try {
+            const next = await ToolPkg.ipc.call(IPC_SETTINGS, { action: "read" }, { targetRuntime: "main" });
+            setView(next);
+            setMemory(next.memoryEnabled);
+            setReview(next.reviewEnabled);
+            setTodo(next.todoEnabled);
+            setAutoSummary(next.autoSummaryEnabled !== false);
+            const queue = await ToolPkg.ipc.call(IPC_REVIEW, { request: { action: "list" } }, { targetRuntime: "main" });
+            setItems(queue.items ?? []);
+            setError("");
+        }
+        catch (err) {
+            setError(err instanceof Error ? err.message : String(err));
+        }
+    }
+    async function save() {
+        if (busy)
+            return;
+        setBusy(true);
+        setNotice("");
+        try {
+            const next = await ToolPkg.ipc.call(IPC_SETTINGS, {
+                action: "save",
+                patch: {
+                    memoryEnabled: memory,
+                    reviewEnabled: review,
+                    todoEnabled: todo,
+                    autoSummaryEnabled: autoSummary,
+                },
+            }, { targetRuntime: "main" });
+            setView(next);
+            setNotice("设置已保存。");
+        }
+        catch (err) {
+            setError(err instanceof Error ? err.message : String(err));
+        }
+        finally {
+            setBusy(false);
+        }
+    }
+    async function retrySummary() {
+        if (busy)
+            return;
+        setBusy(true);
+        setNotice("");
+        try {
+            const next = await ToolPkg.ipc.call(IPC_SETTINGS, { action: "retry" }, { targetRuntime: "main" });
+            setView(next);
+            setNotice("已重试失败的日志总结。");
+        }
+        catch (err) {
+            setError(err instanceof Error ? err.message : String(err));
+        }
+        finally {
+            setBusy(false);
+        }
+    }
+    async function browse(target, isArchived, index) {
+        if (busy)
+            return;
+        setBusy(true);
+        try {
+            const result = await ToolPkg.ipc.call(IPC_BROWSE, { target, archived: isArchived, index }, { targetRuntime: "main" });
+            if (index !== undefined) {
+                setNotice(result.message ?? "已删除。");
+            }
+            else {
+                setTrack(target);
+                setArchived(isArchived);
+                setTrackEntries(result.entries ?? []);
+                setNotice("");
+            }
+            await load();
+            if (index !== undefined) {
+                const refreshed = await ToolPkg.ipc.call(IPC_BROWSE, { target, archived: isArchived }, { targetRuntime: "main" });
+                setTrackEntries(refreshed.entries ?? []);
+            }
+        }
+        catch (err) {
+            setError(err instanceof Error ? err.message : String(err));
+        }
+        finally {
+            setBusy(false);
+        }
+    }
+    async function handle(action, indices) {
+        if (busy)
+            return;
+        setBusy(true);
+        setNotice("");
+        try {
+            const result = await ToolPkg.ipc.call(IPC_REVIEW, { request: { action, indices } }, { targetRuntime: "main" });
+            setNotice(result.message ?? "已完成。");
+            await load();
+        }
+        catch (err) {
+            setError(err instanceof Error ? err.message : String(err));
+        }
+        finally {
+            setBusy(false);
+        }
+    }
+    ctx.useEffect("load", () => { void load(); return () => { }; }, []);
+    function section(children) {
+        return UI.Card({
+            fillMaxWidth: true,
+            containerColor: colors.surfaceContainerLow,
+            shape: { cornerRadius: 14 },
+            border: { color: colors.outlineVariant, width: 1 },
+            elevation: 0,
+        }, UI.Column({ fillMaxWidth: true, modifier: M.padding(16), spacing: 10 }, children));
+    }
+    function toggleRow(label, hint, checked, onChange) {
+        return UI.Row({ fillMaxWidth: true, spacing: 12, verticalAlignment: "center" }, [
+            UI.Column({ weight: 1, spacing: 4 }, [
+                UI.Text({ text: label, style: "titleMedium", color: colors.onSurface }),
+                UI.Text({ text: hint, style: "bodySmall", color: colors.onSurfaceVariant }),
+            ]),
+            UI.Switch({ checked, onCheckedChange: onChange }),
+        ]);
+    }
+    const content = [
+        UI.Text({
+            text: "五轨长期记忆：用户档案 / 全局记忆 / 项目关键记忆 / 项目日志 / 每日日志。写入由 AI 通过 memory 工具完成，key 轨需在下方队列确认。",
+            style: "bodyMedium",
+            color: colors.onSurfaceVariant,
+        }),
+    ];
+    if (view !== null) {
+        const settingsChildren = [
+            UI.Text({ text: "记忆", style: "titleMedium", color: colors.onSurface }),
+            toggleRow("注入记忆快照", "把用户档案、全局记忆、项目关键记忆写入系统提示", memory, setMemory),
+            toggleRow("启用记忆审查", "每 N 轮提醒 AI 回顾并沉淀长期事实", review, setReview),
+            toggleRow("启用待办", "向 AI 暴露四轨待办工具 dtodo", todo, setTodo),
+            toggleRow("自动日志总结", "AI 回复后用模型自动追加一条项目日志与每日日志", autoSummary, setAutoSummary),
+            UI.Divider({ color: colors.outlineVariant }),
+            UI.Text({
+                text: `今日 ${view.today} · memory ${view.counts.memory ?? 0} 条 · user ${view.counts.user ?? 0} 条 · key ${view.counts.key ?? 0} 条 · project ${view.counts.project ?? 0} 条 · daily ${view.counts.daily ?? 0} 条`,
+                style: "labelMedium",
+                color: colors.onSurfaceVariant,
+            }),
+            UI.Text({
+                text: `日志总结队列 ${view.pendingSummary ?? 0} 项` + (view.summaryErrors.length > 0 ? ` · 失败 ${view.summaryErrors.length} 项` : ""),
+                style: "labelMedium",
+                color: colors.onSurfaceVariant,
+            }),
+            ...view.summaryErrors.map((message) => UI.Text({ text: message, style: "bodySmall", color: colors.error })),
+            ...(view.summaryErrors.length > 0
+                ? [
+                    UI.OutlinedButton({ enabled: !busy, onClick: () => { void retrySummary(); } }, UI.Text({ text: "重试失败总结", inheritStyle: true })),
+                ]
+                : []),
+            UI.FlowRow({ fillMaxWidth: true, spacing: 12, runSpacing: 6 }, [
+                UI.Button({ enabled: !busy, onClick: () => { void save(); } }, UI.Text({ text: busy ? "处理中…" : "保存设置", inheritStyle: true })),
+                UI.OutlinedButton({ enabled: !busy, onClick: () => { void load(); } }, UI.Text({ text: "刷新", inheritStyle: true })),
+            ]),
+        ];
+        content.push(section(settingsChildren));
+        // Memory browser: per-track entry lists with a delete button.
+        const browseChildren = [
+            UI.Text({ text: "记忆内容", style: "titleMedium", color: colors.onSurface }),
+            UI.Text({ text: "点轨名查看条目，条目右侧可删除。", style: "bodySmall", color: colors.onSurfaceVariant }),
+            UI.FlowRow({ fillMaxWidth: true, spacing: 8, runSpacing: 6 }, TRACKS.map((item) => UI.OutlinedButton({ enabled: !busy, onClick: () => { void browse(item.key, false); } }, UI.Text({ text: item.label, inheritStyle: true })))),
+            UI.FlowRow({ fillMaxWidth: true, spacing: 8, runSpacing: 6 }, [
+                UI.OutlinedButton({ enabled: !busy, onClick: () => { void browse("memory", true); } }, UI.Text({ text: "全局归档", inheritStyle: true })),
+                UI.OutlinedButton({ enabled: !busy, onClick: () => { void browse("user", true); } }, UI.Text({ text: "档案归档", inheritStyle: true })),
+                UI.OutlinedButton({ enabled: !busy, onClick: () => { void browse("key", true); } }, UI.Text({ text: "关键记忆归档", inheritStyle: true })),
+            ]),
+        ];
+        if (track !== "") {
+            browseChildren.push(UI.Divider({ color: colors.outlineVariant }), UI.Text({
+                text: `${track}${archived ? "（归档）" : ""} · ${trackEntries.length} 条`,
+                style: "labelMedium",
+                color: colors.onSurfaceVariant,
+            }));
+            if (trackEntries.length === 0) {
+                browseChildren.push(UI.Text({ text: "这一轨还是空的。", style: "bodyMedium", color: colors.onSurfaceVariant }));
+            }
+            else {
+                trackEntries.forEach((entry, index) => {
+                    browseChildren.push(UI.Row({ fillMaxWidth: true, spacing: 8, verticalAlignment: "center" }, [
+                        UI.Text({ text: entry, style: "bodySmall", color: colors.onSurface, modifier: M.weight(1) }),
+                        UI.OutlinedButton({ enabled: !busy, onClick: () => { void browse(track, archived, index); } }, UI.Text({ text: "删除", inheritStyle: true })),
+                    ]));
+                });
+            }
+        }
+        content.push(section(browseChildren));
+        const queueChildren = [
+            UI.Text({ text: `待确认队列（${view.pending} 条）`, style: "titleMedium", color: colors.onSurface }),
+            UI.Text({ text: "AI 写入项目关键记忆（key 轨）时先进入这里，确认后才写入并注入上下文。", style: "bodySmall", color: colors.onSurfaceVariant }),
+        ];
+        if (items.length === 0) {
+            queueChildren.push(UI.Text({ text: "队列为空。", style: "bodyMedium", color: colors.onSurfaceVariant }));
+        }
+        else {
+            for (const item of items) {
+                queueChildren.push(UI.Column({ fillMaxWidth: true, spacing: 4, modifier: M.padding(0, 8, 0, 0) }, [
+                    UI.Text({ text: `#${item.index} [${item.target}] ${item.reason}`, style: "labelMedium", color: colors.onSurfaceVariant }),
+                    UI.Text({ text: item.content, style: "bodyMedium", color: colors.onSurface }),
+                    UI.FlowRow({ fillMaxWidth: true, spacing: 8, runSpacing: 4 }, [
+                        UI.OutlinedButton({ enabled: !busy, onClick: () => { void handle("approve", [item.index]); } }, UI.Text({ text: "采纳", inheritStyle: true })),
+                        UI.OutlinedButton({ enabled: !busy, onClick: () => { void handle("archive", [item.index]); } }, UI.Text({ text: "归档", inheritStyle: true })),
+                        UI.OutlinedButton({ enabled: !busy, onClick: () => { void handle("reject", [item.index]); } }, UI.Text({ text: "拒绝", inheritStyle: true })),
+                    ]),
+                ]));
+            }
+        }
+        content.push(section(queueChildren));
+    }
+    else if (error === "") {
+        content.push(UI.Text({ text: "正在加载…", style: "bodyMedium", color: colors.onSurfaceVariant }));
+    }
+    if (notice !== "")
+        content.push(UI.Text({ text: notice, style: "bodySmall", color: colors.onSurfaceVariant }));
+    if (error !== "")
+        content.push(UI.Text({ text: error, style: "bodyMedium", color: colors.error }));
+    return UI.ScrollArea({ key: "memory-evolve-settings-page", modifier: M.fillMaxSize(), thumbVisibility: true }, UI.Box({ contentAlignment: "topCenter", modifier: M.fillMaxWidth().padding(16, 16, 16, 24) }, UI.Column({ modifier: M.widthIn(0, 720).fillMaxWidth(), spacing: 16 }, content)));
+}

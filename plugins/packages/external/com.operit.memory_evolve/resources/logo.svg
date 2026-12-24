@@ -1,0 +1,32 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 120 120" fill="none">
+  <defs>
+    <pattern id="me-dots" width="7" height="7" patternUnits="userSpaceOnUse">
+      <circle cx="2" cy="2" r="1.15" fill="#8B5CF6" fill-opacity="0.22"/>
+    </pattern>
+  </defs>
+  <!-- Hand-inked rounded tile -->
+  <path d="M60 6C94 6 114 6 114 60C114 114 94 114 60 114C26 114 6 114 6 60C6 6 26 6 60 6Z" fill="#FFFDF4" stroke="#1E1B18" stroke-width="3.2"/>
+  <path d="M60 10C91 10 110 10 110 60C110 110 91 110 60 110C29 110 10 110 10 60C10 10 29 10 60 10Z" fill="url(#me-dots)"/>
+
+  <!-- Memory brain body (lobed cloud, hand inked) -->
+  <path d="M39 44C39 35.7 45.7 29 54 29C58.6 29 62.7 31.1 65.3 34.4C67.9 31.1 72 29 76.6 29C84.9 29 91.6 35.7 91.6 44C96.6 46.7 100 51.9 100 58C100 66.6 93 73.6 84.4 73.6C84.4 73.6 84.5 73.6 84.4 73.6H45.6C37 73.6 30 66.6 30 58C30 51.9 33.4 46.7 39 44Z" fill="#DDD6FE" stroke="#1E1B18" stroke-width="3" stroke-linejoin="round"/>
+
+  <!-- Memory entries inside (the §-separated entry list) -->
+  <path d="M46 50H84" stroke="#1E1B18" stroke-width="3" stroke-linecap="round"/>
+  <path d="M46 60H76" stroke="#6D28D9" stroke-width="3" stroke-linecap="round"/>
+  <path d="M46 70H66" stroke="#1E1B18" stroke-width="3" stroke-linecap="round"/>
+
+  <!-- Growth sprout on top: memory evolves -->
+  <path d="M62 26C62 18 56 12 48 11C47 19 52 25 62 26Z" fill="#4ADE80" stroke="#1E1B18" stroke-width="2.6" stroke-linejoin="round"/>
+  <path d="M62 26C62 19 67 14 74 13C75 20 70 25 62 26Z" fill="#86EFAC" stroke="#1E1B18" stroke-width="2.6" stroke-linejoin="round"/>
+  <path d="M62 26V20" stroke="#1E1B18" stroke-width="2.4" stroke-linecap="round"/>
+
+  <!-- Spiral spine tick (the § glyph hint) -->
+  <path d="M84 84C88 82 90 86 86 88C82 90 84 94 88 92" stroke="#1E1B18" stroke-width="2.6" stroke-linecap="round" stroke-linejoin="round"/>
+  <circle cx="86" cy="88" r="12" fill="#FACC15" stroke="#1E1B18" stroke-width="2.6" fill-opacity="0.9"/>
+  <path d="M84 83C88 81 90.5 84.5 87.5 87C84.5 89.5 86.5 92.5 91 91" stroke="#1E1B18" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round"/>
+
+  <!-- Sparkles: review / confirm -->
+  <path d="M28 84C28.6 86.9 30 88.3 33 89C30 89.7 28.6 91.1 28 94C27.4 91.1 26 89.7 23 89C26 88.3 27.4 86.9 28 84Z" fill="#FFFFFF" stroke="#1E1B18" stroke-width="1.8" stroke-linejoin="round"/>
+  <path d="M40 96C40.4 98 41.4 99 43.4 99.4C41.4 99.8 40.4 100.8 40 102.8C39.6 100.8 38.6 99.8 36.6 99.4C38.6 99 39.6 98 40 96Z" fill="#F472B6" stroke="#1E1B18" stroke-width="1.6" stroke-linejoin="round"/>
+</svg>

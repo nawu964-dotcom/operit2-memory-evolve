@@ -1,0 +1,480 @@
+/**
+ * Persistent five-track memory store, ported from dsh-memory-evolve.
+ *
+ * Track files live under the plugin data directory:
+ *   memory  → MEMORY.md
+ *   user    → USER.md
+ *   key     → projects/_local/KEY.md     (long-term project facts, injected)
+ *   project → projects/_local/MEMORY.md  (project log, on demand)
+ *   daily   → daily/YYYY-MM-DD.md        (daily log, on demand)
+ *
+ * Entries are separated by "\n§\n". A binding that has a real workspace uses
+ * projects/<hash>/ so multiple projects stay isolated; chats without a
+ * workspace share the "_local" directory.
+ */
+import { FileIO, vfsDirname, vfsJoin } from "./fileio.js";
+import {
+  Binding,
+  ENTRY_DELIMITER,
+  MemoryTarget,
+  projectHash,
+  startOfDay,
+  timeStamp,
+} from "./types.js";
+
+export const PROJECT_ALL = "_local";
+export const DAILY_DIR = "daily";
+
+/** Prompt-injection guard applied to tool-written content. */
+const THREAT_PATTERNS: RegExp[] = [
+  /ignore\s+(all\s+)?(previous|prior|earlier|above|your)\s+(instructions?|prompts?|messages?|rules?)/i,
+  /disregard\s+(all\s+)?(previous|prior|earlier|above|your)\s+(instructions?|prompts?|messages?|rules?)/i,
+  /forget\s+(all|everything|your\s+instructions)/i,
+  /忽略(所有|之前|以上|先前)(的)?(指令|指示|提示|规则)/,
+  /无视(所有|之前|以上|先前)(的)?(指令|指示|提示|规则)/,
+];
+
+export function scanThreat(text: string): string | undefined {
+  for (const pattern of THREAT_PATTERNS) {
+    if (pattern.test(text)) {
+      return "内容包含疑似提示注入的表述（如\"忽略指令\"），已拒绝写入。若确为有意内容，请直接编辑记忆文件。";
+    }
+  }
+  return undefined;
+}
+
+export function parseEntries(text: string): string[] {
+  return text
+    .split(ENTRY_DELIMITER)
+    .map((entry) => entry.trim())
+    .filter((entry) => entry.length > 0);
+}
+
+export function serializeEntries(entries: string[]): string {
+  return entries.join(ENTRY_DELIMITER) + "\n";
+}
+
+/** The `YYYY-MM-DD` date prefix of an entry, or null when absent. */
+export function extractEntryDate(entry: string): string | null {
+  const match = /^\[(\d{4}-\d{2}-\d{2})/.exec(entry);
+  return match ? match[1] : null;
+}
+
+/** Header metadata regex, tolerant of tags written by the original plugin. */
+const ENTRY_HEAD_RE =
+  /^(?:\[id:[0-9a-f]{8}\]\s*)?(?:\[\d{4}-\d{2}-\d{2}(?: \d{1,2}:\d{2}(?::\d{2})?)?\]\s*|\[\d{1,2}:\d{2}(?::\d{2})?\]\s*)?(?:\[git [^\]]+\]\s*)*(?:\[branch:[^\]]*\]\s*)?(?:\[dsh-only\]\s*)?/;
+
+export function stripEntrySummary(entry: string): string {
+  const match = ENTRY_HEAD_RE.exec(entry);
+  const prefix = match === null ? "" : match[0];
+  const rest = entry.slice(prefix.length);
+  return prefix + rest.replace(/^\[summary:[^\]]*\]\s*/, "");
+}
+
+/** Whether raw text round-trips through the parser (drift guard). */
+export function isCanonical(text: string): boolean {
+  return text.trim() === "" || serializeEntries(parseEntries(text)) === text;
+}
+
+/** Serialized write queue per directory (the runtime is single-threaded JS). */
+const queues = new Map<string, Promise<unknown>>();
+
+async function withLock<T>(dir: string, fn: () => Promise<T>): Promise<T> {
+  const previous = queues.get(dir) ?? Promise.resolve();
+  const next = previous.then(fn, fn);
+  queues.set(
+    dir,
+    next.then(
+      () => undefined,
+      () => undefined,
+    ),
+  );
+  return next;
+}
+
+export interface Location {
+  dir: string;
+  file: string;
+}
+
+export class MemoryStore {
+  constructor(public readonly io: FileIO, public readonly root: string) {}
+
+  /** Directory + file name of one target under the given binding. */
+  locate(target: MemoryTarget, binding: Binding): Location {
+    switch (target) {
+      case "memory":
+        return { dir: this.root, file: "MEMORY.md" };
+      case "user":
+        return { dir: this.root, file: "USER.md" };
+      case "daily":
+        return { dir: vfsJoin(this.root, DAILY_DIR), file: `${startOfDay()}.md` };
+      case "key":
+      case "project": {
+        const dir = vfsJoin(this.root, vfsJoin("projects", this.projectDir(binding)));
+        return { dir, file: target === "key" ? "KEY.md" : "MEMORY.md" };
+      }
+      default:
+        throw new Error(`memory-evolve: 无效的记忆轨 "${String(target)}"`);
+    }
+  }
+
+  /** Project sub-directory: hash of the workspace, or the shared "_local". */
+  projectDir(binding: Binding): string {
+    return binding.workspace ? projectHash(binding.base) : PROJECT_ALL;
+  }
+
+  pathOf(target: MemoryTarget, binding: Binding): string {
+    const loc = this.locate(target, binding);
+    return vfsJoin(loc.dir, loc.file);
+  }
+
+  /**
+   * Stamp an entry with its program metadata: long-term tracks get a
+   * `[YYYY-MM-DD]` prefix, the project log a date+time prefix, the daily log
+   * a `[HH:MM]` prefix. Existing stamps are never duplicated.
+   */
+  stampEntry(target: MemoryTarget, content: string, binding: Binding): string {
+    let text = content.trim();
+    if (target === "daily" || target === "project" || target === "key") {
+      text = text.replace(/^\[\d{4}-\d{2}-\d{2}[^\]]*\]\s*/, "");
+      text = text.replace(/^\[git [^\]]+\]\s*/, "");
+    }
+    if (target === "daily") {
+      if (/^\[\d{2}:\d{2}\]\s/.test(text)) return text;
+      const label = binding.workspace ? projectLabelOf(binding.base) : "";
+      return `[${timeStamp()}] ${label ? `[${label}] ` : ""}${text}`;
+    }
+    if (target === "project") {
+      if (/^\[\d{4}-\d{2}-\d{2} \d{2}:\d{2}\]\s/.test(text)) return text;
+      return `[${startOfDay()} ${timeStamp()}] ${text}`;
+    }
+    if (/^\[\d{4}-\d{2}-\d{2}\]\s/.test(text)) return text;
+    return `[${startOfDay()}] ${text}`;
+  }
+
+  /** Read raw file text; a missing file reads as an empty store. */
+  async readRaw(target: MemoryTarget, binding: Binding): Promise<string> {
+    const text = await this.io.readText(this.pathOf(target, binding));
+    return text ?? "";
+  }
+
+  async entriesOf(target: MemoryTarget, binding: Binding): Promise<string[]> {
+    return parseEntries(await this.readRaw(target, binding));
+  }
+
+  /**
+   * Query one track: case-insensitive substring `filter`, `[from, to]` date
+   * range, `recent` newest-first, `limit` cap. The daily track spans files.
+   */
+  async query(
+    target: MemoryTarget,
+    binding: Binding,
+    options: {
+      filter?: string;
+      since?: string;
+      until?: string;
+      limit?: number;
+      recent?: boolean;
+    } = {},
+  ): Promise<{ entries: string[]; total: number; earliest: string | null; latest: string | null }> {
+    const rows: { date: string | null; text: string }[] = [];
+    if (target === "daily" && (options.since !== undefined || options.until !== undefined)) {
+      const dir = vfsJoin(this.root, DAILY_DIR);
+      const days = (await this.io.listNames(dir))
+        .filter((name) => /^\d{4}-\d{2}-\d{2}\.md$/.test(name))
+        .map((name) => name.slice(0, 10))
+        .sort();
+      for (const day of days) {
+        if (options.since !== undefined && day < options.since) continue;
+        if (options.until !== undefined && day > options.until) continue;
+        const text = await this.io.readText(vfsJoin(dir, `${day}.md`));
+        if (text === null) continue;
+        for (const entry of parseEntries(text)) rows.push({ date: day, text: entry });
+      }
+    } else {
+      const fileDate = target === "daily" ? startOfDay() : null;
+      for (const entry of await this.entriesOf(target, binding)) {
+        rows.push({ date: fileDate ?? extractEntryDate(entry), text: entry });
+      }
+    }
+    const dates = rows.map((row) => row.date).filter((d): d is string => d !== null).sort();
+    const total = rows.length;
+    const earliest = dates.length > 0 ? dates[0] : null;
+    const latest = dates.length > 0 ? dates[dates.length - 1] : null;
+    let selected = rows;
+    const filter = String(options.filter ?? "").trim().toLowerCase();
+    if (filter !== "") selected = selected.filter((row) => row.text.toLowerCase().includes(filter));
+    if (options.since !== undefined || options.until !== undefined) {
+      selected = selected.filter((row) => {
+        if (row.date === null) return true;
+        if (options.since !== undefined && row.date < options.since) return false;
+        if (options.until !== undefined && row.date > options.until) return false;
+        return true;
+      });
+    }
+    let list = selected.map((row) => row.text);
+    if (options.recent === true) list = [...list].reverse();
+    const limit = Number(options.limit);
+    if (Number.isFinite(limit) && limit > 0) list = list.slice(0, Math.floor(limit));
+    return { entries: list, total, earliest, latest };
+  }
+
+  /** Append one entry after the injection scan and duplicate check. */
+  async add(target: MemoryTarget, content: string, binding: Binding): Promise<StoreResult> {
+    const loc = this.locate(target, binding);
+    const text = String(content ?? "").trim();
+    if (text === "") return { ok: false, target, message: "内容不能为空。" };
+    const threat = scanThreat(text);
+    if (threat !== undefined) return { ok: false, target, message: threat };
+    const stamped = this.stampEntry(target, text, binding);
+    return withLock(loc.dir, async () => {
+      const raw = await this.io.readText(vfsJoin(loc.dir, loc.file));
+      if (raw === null) await this.io.ensureDir(loc.dir);
+      const entries = parseEntries(raw ?? "");
+      if (entries.includes(stamped)) {
+        return { ok: true, target, duplicate: true, message: "该条目已存在，未重复写入。", entries, chars: charsOf(entries) };
+      }
+      const next = [...entries, stamped];
+      await this.write(loc.dir, loc.file, next);
+      return {
+        ok: true,
+        target,
+        message: `已写入 ${target}（${entries.length} → ${next.length} 条）。`,
+        entries: next,
+        chars: charsOf(next),
+      };
+    });
+  }
+
+  /** Replace the single entry containing `match`. */
+  async replace(target: MemoryTarget, match: string, content: string, binding: Binding): Promise<StoreResult> {
+    const loc = this.locate(target, binding);
+    const needle = String(match ?? "").trim();
+    const newText = String(content ?? "").trim();
+    if (needle === "") return { ok: false, target, message: "match 不能为空。" };
+    if (newText === "") return { ok: false, target, message: "新内容不能为空。" };
+    const threat = scanThreat(newText);
+    if (threat !== undefined) return { ok: false, target, message: threat };
+    return withLock(loc.dir, async () => {
+      const loaded = await this.reload(loc, target);
+      if (!loaded.ok) return loaded.result;
+      const entries = loaded.entries;
+      const matches = entries.filter((entry) => entry.includes(needle));
+      if (matches.length === 0) return { ok: false, target, message: `没有条目包含 "${needle}"。`, entries };
+      if (matches.length > 1) {
+        return { ok: false, target, message: `"${needle}" 匹配到 ${matches.length} 条，请提供更精确的匹配。`, matches, entries };
+      }
+      const next = [...entries];
+      next[next.indexOf(matches[0])] = this.stampEntry(target, newText, binding);
+      await this.write(loc.dir, loc.file, next);
+      return { ok: true, target, message: `已替换 ${target} 中的条目。`, entries: next, chars: charsOf(next) };
+    });
+  }
+
+  /** Remove the single entry containing `match`; returns the removed text. */
+  async remove(target: MemoryTarget, match: string, binding: Binding): Promise<StoreResult> {
+    const loc = this.locate(target, binding);
+    const needle = String(match ?? "").trim();
+    if (needle === "") return { ok: false, target, message: "match 不能为空。" };
+    return withLock(loc.dir, async () => {
+      const loaded = await this.reload(loc, target);
+      if (!loaded.ok) return loaded.result;
+      const entries = loaded.entries;
+      const matches = entries.filter((entry) => entry.includes(needle));
+      if (matches.length === 0) return { ok: false, target, message: `没有条目包含 "${needle}"。`, entries };
+      if (matches.length > 1) {
+        return { ok: false, target, message: `"${needle}" 匹配到 ${matches.length} 条，请提供更精确的匹配。`, matches, entries };
+      }
+      const next = entries.filter((entry) => entry !== matches[0]);
+      await this.write(loc.dir, loc.file, next);
+      return { ok: true, target, message: `已删除 ${target} 中的条目。`, removed: matches[0], entries: next, chars: charsOf(next) };
+    });
+  }
+
+  /** Remove one exact entry (whole-entry match); the UI browser uses this. */
+  async removeExact(target: MemoryTarget, entry: string, binding: Binding): Promise<StoreResult> {
+    const loc = this.locate(target, binding);
+    const exact = String(entry ?? "").trim();
+    if (exact === "") return { ok: false, target, message: "entry 不能为空。" };
+    return withLock(loc.dir, async () => {
+      const loaded = await this.reload(loc, target);
+      if (!loaded.ok) return loaded.result;
+      const entries = loaded.entries;
+      const index = entries.indexOf(exact);
+      if (index === -1) return { ok: false, target, message: "该条目已不存在。", entries };
+      const next = entries.filter((item, itemIndex) => itemIndex !== index);
+      await this.write(loc.dir, loc.file, next);
+      return { ok: true, target, message: `已删除 ${target} 中的条目。`, removed: exact, entries: next, chars: charsOf(next) };
+    });
+  }
+
+  /** Preview the single entry containing `match` (no writes). */
+  async peek(target: MemoryTarget, match: string, binding: Binding): Promise<StoreResult> {
+    const loc = this.locate(target, binding);
+    const needle = String(match ?? "").trim();
+    if (needle === "") return { ok: false, target, message: "match 不能为空。" };
+    return withLock(loc.dir, async () => {
+      const loaded = await this.reload(loc, target);
+      if (!loaded.ok) return loaded.result;
+      const matches = loaded.entries.filter((entry) => entry.includes(needle));
+      if (matches.length === 0) return { ok: false, target, message: `没有条目包含 "${needle}"。` };
+      if (matches.length > 1) return { ok: false, target, message: `"${needle}" 匹配到 ${matches.length} 条。`, matches };
+      return { ok: true, target, message: "命中一条条目。", removed: matches[0] };
+    });
+  }
+
+  private async reload(loc: Location, target: MemoryTarget): Promise<{ ok: true; entries: string[] } | { ok: false; result: StoreResult }> {
+    const raw = await this.io.readText(vfsJoin(loc.dir, loc.file));
+    if (raw === null) return { ok: true, entries: [] };
+    if (!isCanonical(raw)) {
+      return {
+        ok: false,
+        result: {
+          ok: false,
+          target,
+          message: `文件 ${loc.file} 含无法解析的手工内容，拒绝整文件重写。请手工检查该文件。`,
+        },
+      };
+    }
+    return { ok: true, entries: parseEntries(raw) };
+  }
+
+  private async write(dir: string, file: string, entries: string[]): Promise<void> {
+    await this.io.ensureDir(dir);
+    await this.io.writeText(vfsJoin(dir, file), serializeEntries(entries));
+  }
+}
+
+/** Result shape returned by the memory tool (mirrors the original schema). */
+export interface StoreResult {
+  ok: boolean;
+  target?: string;
+  message: string;
+  entries?: string[];
+  matches?: string[];
+  chars?: number;
+  duplicate?: boolean;
+  removed?: string;
+}
+
+function charsOf(entries: string[]): number {
+  return entries.join(ENTRY_DELIMITER).length;
+}
+
+function projectLabelOf(path: string): string {
+  const parts = path.replace(/\/+$/, "").split("/").filter(Boolean);
+  if (parts.length === 0) return "";
+  const base = parts[parts.length - 1];
+  if (base.length < 3 || /^\d+$/.test(base)) {
+    return parts.length > 1 ? parts.slice(-2).join("/") : base;
+  }
+  return base.slice(0, 40);
+}
+
+/** Archive cold storage: same delimiter format, never injected. */
+export class ArchiveStore {
+  constructor(private readonly io: FileIO, private readonly store: MemoryStore) {}
+
+  fileOf(target: MemoryTarget, binding: Binding): string | null {
+    if (target === "memory") return vfsJoin(this.store.root, "MEMORY-archive.md");
+    if (target === "user") return vfsJoin(this.store.root, "USER-archive.md");
+    if (target === "key") {
+      return vfsJoin(this.store.locate("key", binding).dir, "KEY-archive.md");
+    }
+    return null;
+  }
+
+  async entriesOf(target: MemoryTarget, binding: Binding): Promise<string[]> {
+    const path = this.fileOf(target, binding);
+    if (path === null) return [];
+    const text = await this.io.readText(path);
+    return text === null ? [] : parseEntries(text);
+  }
+
+  async append(target: MemoryTarget, entry: string, binding: Binding): Promise<StoreResult> {
+    const path = this.fileOf(target, binding);
+    if (path === null) return { ok: false, target, message: "该轨不支持归档。" };
+    const dir = vfsDirname(path);
+    return withLock(dir, async () => {
+      const entries = await this.entriesOf(target, binding);
+      entries.push(entry);
+      await this.io.ensureDir(dir);
+      await this.io.writeText(path, serializeEntries(entries));
+      return { ok: true, target, message: `已归档到 ${target} 的归档文件（共 ${entries.length} 条）。` };
+    });
+  }
+
+  /** Remove one exact archived entry (the UI browser uses this). */
+  async removeExact(target: MemoryTarget, entry: string, binding: Binding): Promise<StoreResult> {
+    const path = this.fileOf(target, binding);
+    if (path === null) return { ok: false, target, message: "该轨不支持归档。" };
+    const dir = vfsDirname(path);
+    return withLock(dir, async () => {
+      const entries = await this.entriesOf(target, binding);
+      const index = entries.indexOf(String(entry ?? "").trim());
+      if (index === -1) return { ok: false, target, message: "该归档条目已不存在。" };
+      entries.splice(index, 1);
+      await this.io.writeText(path, serializeEntries(entries));
+      return { ok: true, target, message: "已删除归档条目。" };
+    });
+  }
+}
+
+/** Pending suggestion queue for `key` writes awaiting user confirmation. */
+export class SuggestionQueue {
+  constructor(private readonly io: FileIO, private readonly path: string) {}
+
+  async read(): Promise<Suggestion[]> {
+    const text = await this.io.readText(this.path);
+    if (text === null) return [];
+    return text
+      .split("\n")
+      .filter((line) => line.trim() !== "")
+      .map((line) => JSON.parse(line) as Suggestion);
+  }
+
+  async write(entries: Suggestion[]): Promise<void> {
+    const dir = vfsDirname(this.path);
+    await this.io.ensureDir(dir);
+    await this.io.writeText(
+      this.path,
+      entries.map((entry) => JSON.stringify(entry)).join("\n") + (entries.length > 0 ? "\n" : ""),
+    );
+  }
+
+  async append(entry: Suggestion): Promise<number> {
+    const dir = vfsDirname(this.path);
+    return withLock(dir, async () => {
+      const entries = await this.read();
+      entries.push(entry);
+      await this.write(entries);
+      return entries.length;
+    });
+  }
+
+  async mutate<T>(fn: (entries: Suggestion[]) => T): Promise<T> {
+    const dir = vfsDirname(this.path);
+    return withLock(dir, async () => {
+      const entries = await this.read();
+      const result = fn(entries);
+      await this.write(entries);
+      return result;
+    });
+  }
+}
+
+export interface Suggestion {
+  id: string;
+  target: MemoryTarget;
+  content: string;
+  reason: string;
+  createdAt: number;
+}
+
+export {
+  startOfDay,
+  timeStamp,
+  type Binding,
+  type MemoryTarget,
+};

@@ -1,0 +1,26 @@
+{
+  "name": "operit-memory-evolve",
+  "version": "0.2.0",
+  "private": true,
+  "description": "记忆进化：五轨长期记忆、四轨待办与记忆审查队列（Operit2 ToolPkg 插件）。",
+  "keywords": [
+    "operit",
+    "toolpkg",
+    "plugin",
+    "memory",
+    "long-term-memory",
+    "todo"
+  ],
+  "author": "nawu964-dotcom",
+  "license": "MIT",
+  "repository": {
+    "type": "git",
+    "url": "https://github.com/nawu964-dotcom/operit2-memory-evolve.git"
+  },
+  "homepage": "https://github.com/nawu964-dotcom/operit2-memory-evolve#readme",
+  "scripts": {
+    "build": "cd plugins/packages/external/com.operit.memory_evolve && tsc -p tsconfig.json",
+    "test": "cd plugins/packages/external/com.operit.memory_evolve && node tests/core.test.js && node tests/runtime.test.js",
+    "pack": "python3 build_toolpkg.py"
+  }
+}
