@@ -1,9 +1,6 @@
-# 记忆进化 · Memory Evolve
+# 记忆进化（Memory Evolve）v0.1.0
 
-移植自 [dsh-memory-evolve](https://github.com/csyangwen/dsh-memory-evolve) 的长期记忆插件，运行在 Operit2 的 ToolPkg 公共接口之上（API 2.0.1）。
-
-- 下载：**[v0.2.0](https://github.com/nawu964-dotcom/operit2-memory-evolve/releases/download/v0.2.0/com.operit.memory_evolve-0.2.0.toolpkg)**（`com.operit.memory_evolve-0.2.0.toolpkg`）
-- 仓库：https://github.com/nawu964-dotcom/operit2-memory-evolve
+移植自 [dsh-memory-evolve](https://github.com/csyangwen/dsh-memory-evolve) 的一期功能，运行在 Operit2 的 ToolPkg 公共接口之上（API 2.0.1）。
 
 ## 功能
 
@@ -20,7 +17,7 @@
 
 | 工具 | 说明 |
 | --- | --- |
-| `memory` | 五轨记忆读写：`add / replace / remove / archive / list / expand / search` |
+| `memory` | 五轨记忆读写：`add / replace / remove / archive / list / expand` |
 | `dtodo` | 四轨待办：`list / add / done / update / remove` |
 | `memory_review` | 待确认队列：`list / approve / archive / reject / done` |
 
@@ -28,31 +25,25 @@
 
 `ToolPkg.getSpaceDataDir()/memory_evolve/`
 
-```text
+```
 MEMORY.md / USER.md / MEMORY-archive.md / USER-archive.md
-daily/YYYY-MM-DD.md            每日日志
-projects/<hash>/KEY.md         项目关键记忆（注入）
-projects/<hash>/MEMORY.md      项目日志（不注入）
-projects/<hash>/TODOS.md       项目待办
+daily/YYYY-MM-DD.md           每日日志
+projects/<hash>/KEY.md        项目关键记忆（注入）
+projects/<hash>/MEMORY.md     项目日志（不注入）
+projects/<hash>TODOS.md       项目待办
 TODOS-life.md / TODOS-work.md
-daily/YYYY-MM-DD.todo.md       当日待办
-SUGGESTIONS.jsonl              待确认队列
+SUGGESTIONS.jsonl             待确认队列
 ```
 
 工作区由 `registerPromptFinalizeHook` 在每次发送前记录到设置里；没有工作区的会话共用 `projects/_local/`。
 
 ## 本版本未包含（原插件其余部分）
 
-Git 分支感知与记忆同步、Web 服务端 API 与十几个 Tab 页面、Advisor 会话评审、书签/分支、无限画布、COI 外部 AI 调度、IM 渠道通知、技能管理。
-
-## 更新日志
-
-见仓库根目录 [CHANGELOG.md](../../../../CHANGELOG.md)。
+Git 分支感知与记忆同步、Web 服务端 API 与十几个 Tab 页面、Advisor 会话评审、书签/分支、无限画布、COI 外部 AI 调度、IM 渠道通知。
 
 ## 开发
 
 ```bash
 npm run build   # tsc → dist/
-node tests/core.test.js     # 核心存储/待办/快照的本地断言检查
-node tests/runtime.test.js  # 跨轨搜索/浏览/删除的断言检查
+node tests/core.test.js   # 核心存储/待办/快照的本地断言检查
 ```

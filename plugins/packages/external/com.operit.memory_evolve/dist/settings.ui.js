@@ -11,7 +11,7 @@ const TRACKS = [
     { key: "project", label: "项目日志" },
     { key: "daily", label: "每日日志" },
 ];
-/** Simple settings, memory browser and review queue page for Memory Evolve. */
+/** Settings, memory browser (per selected project) and review queue page. */
 function Settings(ctx) {
     const { UI, Modifier: M } = ctx;
     const colors = ctx.MaterialTheme.colorScheme;
@@ -68,6 +68,25 @@ function Settings(ctx) {
             setBusy(false);
         }
     }
+    async function selectProject(project) {
+        if (busy)
+            return;
+        setBusy(true);
+        try {
+            const next = await ToolPkg.ipc.call(IPC_SETTINGS, { action: "save", patch: { project } }, { targetRuntime: "main" });
+            setView(next);
+            setTrack("");
+            setTrackEntries([]);
+            setNotice(`已切换到项目 ${project}。`);
+            await load();
+        }
+        catch (err) {
+            setError(err instanceof Error ? err.message : String(err));
+        }
+        finally {
+            setBusy(false);
+        }
+    }
     async function retrySummary() {
         if (busy)
             return;
@@ -85,26 +104,18 @@ function Settings(ctx) {
             setBusy(false);
         }
     }
-    async function browse(target, isArchived, index) {
+    /** Lists one track; with `entry` deletes that exact entry (the text shown to the user). */
+    async function browse(target, isArchived, entry) {
         if (busy)
             return;
         setBusy(true);
         try {
-            const result = await ToolPkg.ipc.call(IPC_BROWSE, { target, archived: isArchived, index }, { targetRuntime: "main" });
-            if (index !== undefined) {
-                setNotice(result.message ?? "已删除。");
-            }
-            else {
-                setTrack(target);
-                setArchived(isArchived);
-                setTrackEntries(result.entries ?? []);
-                setNotice("");
-            }
+            const result = await ToolPkg.ipc.call(IPC_BROWSE, { target, archived: isArchived, entry }, { targetRuntime: "main" });
+            setTrack(target);
+            setArchived(isArchived);
+            setTrackEntries(result.entries ?? []);
+            setNotice(entry !== undefined ? result.message ?? "已删除。" : "");
             await load();
-            if (index !== undefined) {
-                const refreshed = await ToolPkg.ipc.call(IPC_BROWSE, { target, archived: isArchived }, { targetRuntime: "main" });
-                setTrackEntries(refreshed.entries ?? []);
-            }
         }
         catch (err) {
             setError(err instanceof Error ? err.message : String(err));
@@ -113,13 +124,14 @@ function Settings(ctx) {
             setBusy(false);
         }
     }
-    async function handle(action, indices) {
+    /** Confirms one queue entry by its stable id (the user clicked the button). */
+    async function decide(action, id) {
         if (busy)
             return;
         setBusy(true);
         setNotice("");
         try {
-            const result = await ToolPkg.ipc.call(IPC_REVIEW, { request: { action, indices } }, { targetRuntime: "main" });
+            const result = await ToolPkg.ipc.call(IPC_REVIEW, { request: { action, ids: [id], userConfirmed: true } }, { targetRuntime: "main" });
             setNotice(result.message ?? "已完成。");
             await load();
         }
@@ -157,13 +169,23 @@ function Settings(ctx) {
         }),
     ];
     if (view !== null) {
+        const projectChips = [];
+        for (const dir of view.projects.length > 0 ? view.projects : [view.project]) {
+            projectChips.push(UI.OutlinedButton({ enabled: !busy && dir !== view.project, onClick: () => { void selectProject(dir); } }, UI.Text({ text: dir === view.project ? `✓ ${dir}` : dir, inheritStyle: true })));
+        }
         const settingsChildren = [
             UI.Text({ text: "记忆", style: "titleMedium", color: colors.onSurface }),
             toggleRow("注入记忆快照", "把用户档案、全局记忆、项目关键记忆写入系统提示", memory, setMemory),
             toggleRow("启用记忆审查", "每 N 轮提醒 AI 回顾并沉淀长期事实", review, setReview),
-            toggleRow("启用待办", "向 AI 暴露四轨待办工具 dtodo", todo, setTodo),
+            toggleRow("启用待办", "开启时允许 AI 使用 dtodo 工具，并在快照列出到期待办", todo, setTodo),
             toggleRow("自动日志总结", "AI 回复后用模型自动追加一条项目日志与每日日志", autoSummary, setAutoSummary),
             UI.Divider({ color: colors.outlineVariant }),
+            UI.Text({
+                text: `当前项目：${view.project}（项目记忆、队列与统计均按该项目显示）`,
+                style: "labelMedium",
+                color: colors.onSurfaceVariant,
+            }),
+            UI.FlowRow({ fillMaxWidth: true, spacing: 8, runSpacing: 6 }, projectChips),
             UI.Text({
                 text: `今日 ${view.today} · memory ${view.counts.memory ?? 0} 条 · user ${view.counts.user ?? 0} 条 · key ${view.counts.key ?? 0} 条 · project ${view.counts.project ?? 0} 条 · daily ${view.counts.daily ?? 0} 条`,
                 style: "labelMedium",
@@ -186,9 +208,9 @@ function Settings(ctx) {
             ]),
         ];
         content.push(section(settingsChildren));
-        // Memory browser: per-track entry lists with a delete button.
+        // Memory browser: per-track entry lists for the selected project.
         const browseChildren = [
-            UI.Text({ text: "记忆内容", style: "titleMedium", color: colors.onSurface }),
+            UI.Text({ text: `记忆内容（项目 ${view.project}）`, style: "titleMedium", color: colors.onSurface }),
             UI.Text({ text: "点轨名查看条目，条目右侧可删除。", style: "bodySmall", color: colors.onSurfaceVariant }),
             UI.FlowRow({ fillMaxWidth: true, spacing: 8, runSpacing: 6 }, TRACKS.map((item) => UI.OutlinedButton({ enabled: !busy, onClick: () => { void browse(item.key, false); } }, UI.Text({ text: item.label, inheritStyle: true })))),
             UI.FlowRow({ fillMaxWidth: true, spacing: 8, runSpacing: 6 }, [
@@ -207,18 +229,18 @@ function Settings(ctx) {
                 browseChildren.push(UI.Text({ text: "这一轨还是空的。", style: "bodyMedium", color: colors.onSurfaceVariant }));
             }
             else {
-                trackEntries.forEach((entry, index) => {
+                for (const entry of trackEntries) {
                     browseChildren.push(UI.Row({ fillMaxWidth: true, spacing: 8, verticalAlignment: "center" }, [
                         UI.Text({ text: entry, style: "bodySmall", color: colors.onSurface, modifier: M.weight(1) }),
-                        UI.OutlinedButton({ enabled: !busy, onClick: () => { void browse(track, archived, index); } }, UI.Text({ text: "删除", inheritStyle: true })),
+                        UI.OutlinedButton({ enabled: !busy, onClick: () => { void browse(track, archived, entry); } }, UI.Text({ text: "删除", inheritStyle: true })),
                     ]));
-                });
+                }
             }
         }
         content.push(section(browseChildren));
         const queueChildren = [
-            UI.Text({ text: `待确认队列（${view.pending} 条）`, style: "titleMedium", color: colors.onSurface }),
-            UI.Text({ text: "AI 写入项目关键记忆（key 轨）时先进入这里，确认后才写入并注入上下文。", style: "bodySmall", color: colors.onSurfaceVariant }),
+            UI.Text({ text: `待确认队列（项目 ${view.project} · ${view.pending} 条）`, style: "titleMedium", color: colors.onSurface }),
+            UI.Text({ text: "AI 写入项目关键记忆（key 轨）时先进入这里，你确认后才写入并注入上下文。", style: "bodySmall", color: colors.onSurfaceVariant }),
         ];
         if (items.length === 0) {
             queueChildren.push(UI.Text({ text: "队列为空。", style: "bodyMedium", color: colors.onSurfaceVariant }));
@@ -226,12 +248,12 @@ function Settings(ctx) {
         else {
             for (const item of items) {
                 queueChildren.push(UI.Column({ fillMaxWidth: true, spacing: 4, modifier: M.padding(0, 8, 0, 0) }, [
-                    UI.Text({ text: `#${item.index} [${item.target}] ${item.reason}`, style: "labelMedium", color: colors.onSurfaceVariant }),
+                    UI.Text({ text: `[${item.target}] ${item.reason}`, style: "labelMedium", color: colors.onSurfaceVariant }),
                     UI.Text({ text: item.content, style: "bodyMedium", color: colors.onSurface }),
                     UI.FlowRow({ fillMaxWidth: true, spacing: 8, runSpacing: 4 }, [
-                        UI.OutlinedButton({ enabled: !busy, onClick: () => { void handle("approve", [item.index]); } }, UI.Text({ text: "采纳", inheritStyle: true })),
-                        UI.OutlinedButton({ enabled: !busy, onClick: () => { void handle("archive", [item.index]); } }, UI.Text({ text: "归档", inheritStyle: true })),
-                        UI.OutlinedButton({ enabled: !busy, onClick: () => { void handle("reject", [item.index]); } }, UI.Text({ text: "拒绝", inheritStyle: true })),
+                        UI.OutlinedButton({ enabled: !busy, onClick: () => { void decide("approve", item.id); } }, UI.Text({ text: "采纳", inheritStyle: true })),
+                        UI.OutlinedButton({ enabled: !busy, onClick: () => { void decide("archive", item.id); } }, UI.Text({ text: "归档", inheritStyle: true })),
+                        UI.OutlinedButton({ enabled: !busy, onClick: () => { void decide("reject", item.id); } }, UI.Text({ text: "拒绝", inheritStyle: true })),
                     ]),
                 ]));
             }

@@ -6,9 +6,17 @@
  * in-memory settings state.
  */
 import { FileIO, vfsDirname, vfsJoin } from "./fileio.js";
-import { ArchiveStore, MemoryStore, Suggestion, SuggestionQueue } from "./store.js";
-import { Binding, startOfDay } from "./types.js";
-import { TodoStore } from "./todo.js";
+import {
+  ArchiveStore,
+  MemoryStore,
+  PROJECT_ALL,
+  Suggestion,
+  SuggestionQueue,
+  entryContentProblem,
+  withLock,
+} from "./store.js";
+import { Binding, projectHash, startOfDay } from "./types.js";
+import { TodoStore, isValidTodoDate } from "./todo.js";
 import { renderSnapshot } from "./snapshot.js";
 
 export const IPC = {
@@ -32,6 +40,8 @@ export interface SummaryJob {
   /** The exchange to summarize; cleared once the summary is produced. */
   turns: { kind: string; content: string }[];
   summary: string | null;
+  /** Tracks already written for this summary (retry never appends twice). */
+  writtenTracks?: string[];
   error: string | null;
   createdAt: number;
 }
@@ -51,6 +61,8 @@ export interface Settings {
   turns: Record<string, number>;
   /** Fallback binding when a chat has no captured workspace yet. */
   localBase: string;
+  /** Project directory currently selected in the settings page. */
+  uiProject?: string;
 }
 
 const settingsDefaults = (localBase: string): Settings => ({
@@ -120,7 +132,23 @@ export async function bindingFor(chatId: string | null | undefined): Promise<Bin
   if (chatId !== null && chatId !== undefined && config.bindings[chatId] !== undefined) {
     return config.bindings[chatId];
   }
-  return { base: config.localBase, workspace: false };
+  return { base: config.localBase, workspace: false, projectDir: PROJECT_ALL };
+}
+
+/** The project directory a binding belongs to (projects/<dir>). */
+export function projectDirOf(binding: Binding): string {
+  return binding.projectDir !== undefined && binding.projectDir !== ""
+    ? binding.projectDir
+    : binding.workspace
+      ? projectHash(binding.base)
+      : PROJECT_ALL;
+}
+
+/** Binding used by the settings page: the project the user selected there. */
+export async function uiBinding(): Promise<Binding> {
+  const config = await settings();
+  const dir = config.uiProject !== undefined && config.uiProject !== "" ? config.uiProject : PROJECT_ALL;
+  return { base: dir === PROJECT_ALL ? config.localBase : dir, workspace: dir !== PROJECT_ALL, projectDir: dir };
 }
 
 export interface MemoryToolArgs {
@@ -207,15 +235,20 @@ export async function memoryAction(
         if (target === "key") {
           const content = String(args.content ?? "").trim();
           if (content === "") return { ok: false, target, message: "内容不能为空。" };
+          const problem = keyContentProblem(content);
+          if (problem !== null) return { ok: false, target, message: problem };
           const annotated = args.summary
             ? `[summary:${String(args.summary).replace(/[\n\r\t\]]/g, " ").slice(0, 120)}]\n${content}`
             : content;
           const queued = await queue.append({
-            id: `${Date.now()}-${Math.floor(Math.random() * 1000)}`,
+            id: `${Date.now()}-${Math.floor(Math.random() * 100000)}`,
             target: "key",
             content: annotated,
             reason: "项目关键记忆需用户确认",
             createdAt: Date.now(),
+            projectDir: projectDirOf(binding),
+            base: binding.base,
+            workspace: binding.workspace,
           });
           return {
             ok: true,
@@ -272,6 +305,8 @@ async function searchAll(
       filter: needle,
       since: args.since,
       until: args.until,
+      // Search covers every daily file, not just today's.
+      allDays: true,
     });
     for (const entry of rows.entries) hits.push({ target, entry });
   }
@@ -337,6 +372,10 @@ export interface TodoToolArgs {
 }
 
 export async function todoAction(args: TodoToolArgs, chatId: string | null): Promise<Record<string, unknown>> {
+  const config = await settings();
+  if (config.todoEnabled === false) {
+    return { ok: false, message: "待办功能当前在「记忆进化」设置页关闭中；请在设置页开启后再使用 dtodo。" };
+  }
   const { todo } = stores();
   const binding = await bindingFor(chatId);
   const action = String(args.action ?? "");
@@ -345,6 +384,9 @@ export async function todoAction(args: TodoToolArgs, chatId: string | null): Pro
   try {
     switch (action) {
       case "list": {
+        if (target === "daily" && args.date !== undefined && !isValidTodoDate(String(args.date))) {
+          return { ok: false, message: `无效的日期 "${args.date}"，应为 YYYY-MM-DD。` };
+        }
         const result = await todo.listTodos(targets as never, {
           status: args.status,
           quadrant: args.quadrant,
@@ -365,11 +407,11 @@ export async function todoAction(args: TodoToolArgs, chatId: string | null): Pro
           quadrant: resolveQuadrantArgs(args),
           due: args.due ?? null,
           cat: args.cat ?? null,
-        }, binding);
+        }, binding, dailyDate(target, args.date));
         return { ...result };
       }
       case "done":
-        return await todo.updateTodo(target as never, String(args.id ?? ""), { status: "done" }, binding);
+        return await todo.updateTodo(target as never, String(args.id ?? ""), { status: "done" }, binding, dailyDate(target, args.date));
       case "update":
         return await todo.updateTodo(target as never, String(args.id ?? ""), {
           status: args.status,
@@ -377,15 +419,24 @@ export async function todoAction(args: TodoToolArgs, chatId: string | null): Pro
           due: args.due,
           cat: args.cat,
           content: args.content,
-        }, binding);
+        }, binding, dailyDate(target, args.date));
       case "remove":
-        return await todo.removeTodo(target as never, String(args.id ?? ""), binding);
+        return await todo.removeTodo(target as never, String(args.id ?? ""), binding, dailyDate(target, args.date));
       default:
         return { ok: false, message: `未知 action "${action}"。` };
     }
   } catch (error) {
     return { ok: false, message: error instanceof Error ? error.message : String(error) };
   }
+}
+
+/** Validates an explicit date for the daily todo track (YYYY-MM-DD only). */
+function dailyDate(target: string, date: string | undefined): string | undefined {
+  if (date === undefined) return undefined;
+  if (!isValidTodoDate(String(date))) {
+    throw new Error(`无效的日期 "${date}"，应为 YYYY-MM-DD。`);
+  }
+  return String(date);
 }
 
 function resolveQuadrantArgs(args: TodoToolArgs): string | null {
@@ -398,62 +449,104 @@ function resolveQuadrantArgs(args: TodoToolArgs): string | null {
   return "q3";
 }
 
-export interface ReviewArgs {
-  action: string;
-  indices?: number[];
+/** Shared key-entry validation (before it enters the queue or the KEY track). */
+function keyContentProblem(text: string): string | null {
+  const value = String(text ?? "").trim();
+  if (value === "") return "内容不能为空。";
+  const withoutTag = value.replace(/^\[summary:[^\]]*\]\s*\n?/, "");
+  return entryContentProblem(withoutTag);
 }
 
-/** Suggestion-queue operations: list / approve / reject / archive. */
+export interface ReviewArgs {
+  action: string;
+  /** 1-based list positions (legacy; accepted only when unambiguous). */
+  indices?: number[];
+  /** Stable entry ids from the list (preferred). */
+  ids?: string[];
+  /** Set only by the settings page after the user clicked a button. */
+  userConfirmed?: boolean;
+}
+
+/** Whether a queue entry belongs to the given project scope. */
+function inScope(entry: Suggestion, projectDir: string): boolean {
+  const entryDir = entry.projectDir !== undefined && entry.projectDir !== "" ? entry.projectDir : PROJECT_ALL;
+  return entryDir === projectDir;
+}
+
+/**
+ * Suggestion-queue operations: list / approve / archive / reject / done.
+ *
+ * Entries are addressed by their stable `id` (never by list position) and are
+ * only visible inside the project that queued them; processing writes back to
+ * that same project. The model-facing tool may only list / reject nothing:
+ * approve / archive / reject require an explicit `userConfirmed` flag that
+ * only the settings page sends after the user clicked a button.
+ */
 export async function reviewAction(args: ReviewArgs, chatId: string | null): Promise<Record<string, unknown>> {
   const { memory, archive, queue } = stores();
-  const binding = await bindingFor(chatId);
+  // Settings-page calls carry no chatId: they operate on the project selected there.
+  const binding = chatId === null || chatId === undefined ? await uiBinding() : await bindingFor(chatId);
+  const scope = projectDirOf(binding);
   const action = String(args.action ?? "list");
   try {
     switch (action) {
       case "list": {
-        const entries = await queue.read();
+        const entries = (await queue.read()).filter((entry) => inScope(entry, scope));
         return {
           ok: true,
-          message: entries.length === 0 ? "待确认队列为空。" : `待确认 ${entries.length} 条。`,
-          items: entries.map((entry, index) => ({ index: index + 1, target: entry.target, content: entry.content, reason: entry.reason })),
+          message: entries.length === 0 ? "本项目的待确认队列为空。" : `本项目待确认 ${entries.length} 条。`,
+          items: entries.map((entry) => ({
+            id: entry.id,
+            target: entry.target,
+            content: entry.content,
+            reason: entry.reason,
+            projectDir: entry.projectDir ?? PROJECT_ALL,
+          })),
         };
       }
-      case "approve": {
-        const indices = normalizeIndices(args.indices);
-        if (indices.length === 0) return { ok: false, message: "请提供要确认的序号（1 起）。" };
-        const entries = await queue.read();
-        const report: string[] = [];
-        const kept: Suggestion[] = [];
-        for (let i = 0; i < entries.length; i++) {
-          const entry = entries[i];
-          if (!indices.includes(i + 1)) { kept.push(entry); continue; }
-          const result = await memory.add(entry.target, entry.content, binding);
-          report.push(`#${i + 1} ${result.ok ? "已写入" : "失败：" + result.message}`);
-          if (!result.ok) kept.push(entry);
-        }
-        await queue.write(kept);
-        return { ok: true, message: `${report.join("\n")}\n剩余 ${kept.length} 条。`, items: kept.length };
-      }
-      case "archive": {
-        const indices = normalizeIndices(args.indices);
-        if (indices.length === 0) return { ok: false, message: "请提供要归档的序号（1 起）。" };
-        const entries = await queue.read();
-        const kept: Suggestion[] = [];
-        for (let i = 0; i < entries.length; i++) {
-          const entry = entries[i];
-          if (!indices.includes(i + 1)) { kept.push(entry); continue; }
-          await archive.append(entry.target, entry.content, binding);
-        }
-        await queue.write(kept);
-        return { ok: true, message: `已归档所选条目，剩余 ${kept.length} 条。` };
-      }
+      case "approve":
+      case "archive":
       case "reject": {
-        const indices = normalizeIndices(args.indices);
-        if (indices.length === 0) return { ok: false, message: "请提供要拒绝的序号（1 起）。" };
-        const entries = await queue.read();
-        const kept = entries.filter((_, i) => !indices.includes(i + 1));
-        await queue.write(kept);
-        return { ok: true, message: `已拒绝所选条目，剩余 ${kept.length} 条。` };
+        if (args.userConfirmed !== true) {
+          return {
+            ok: false,
+            message: "审查结果必须由用户在「记忆进化」设置页确认；模型不能直接采纳、归档或拒绝队列条目。",
+          };
+        }
+        const ids = normalizeIds(args.ids);
+        if (ids.length === 0) return { ok: false, message: "请提供要处理的条目 id（来自列表）。" };
+        return await queue.update(async (all) => {
+          const kept: Suggestion[] = [];
+          const report: string[] = [];
+          for (const entry of all) {
+            const inRequested = ids.includes(entry.id) && inScope(entry, scope);
+            if (!inRequested) { kept.push(entry); continue; }
+            // Always write back into the project that queued the suggestion.
+            const entryBinding: Binding = {
+              base: entry.base ?? binding.base,
+              workspace: entry.workspace ?? entry.projectDir !== PROJECT_ALL,
+              projectDir: entry.projectDir ?? PROJECT_ALL,
+            };
+            if (action === "approve") {
+              const result = await memory.add(entry.target, entry.content, entryBinding);
+              report.push(`${entry.id} ${result.ok ? "已写入" : "失败：" + result.message}`);
+              if (!result.ok) kept.push(entry);
+            } else if (action === "archive") {
+              const result = await archive.append(entry.target, entry.content, entryBinding);
+              report.push(`${entry.id} ${result.ok ? "已归档" : "失败：" + result.message}`);
+              if (!result.ok) kept.push(entry);
+            } else {
+              report.push(`${entry.id} 已拒绝`);
+            }
+          }
+          const remaining = kept.filter((entry) => inScope(entry, scope)).length;
+          return {
+            entries: kept,
+            result: action === "reject"
+              ? { ok: true, message: `已拒绝所选条目，剩余 ${remaining} 条。`, items: remaining }
+              : { ok: true, message: `${report.join("\n")}\n剩余 ${remaining} 条。`, items: remaining },
+          };
+        });
       }
       case "done": {
         const config = await settings();
@@ -471,9 +564,9 @@ export async function reviewAction(args: ReviewArgs, chatId: string | null): Pro
   }
 }
 
-function normalizeIndices(value: unknown): number[] {
+function normalizeIds(value: unknown): string[] {
   if (!Array.isArray(value)) return [];
-  return value.map((v) => Number(v)).filter((n) => Number.isInteger(n) && n >= 1);
+  return value.map((v) => String(v)).filter((v) => v !== "");
 }
 
 /** Records the workspace or conversation-output binding captured from the prompt hook. */
@@ -536,29 +629,45 @@ export interface SettingsView {
   summaryErrors: string[];
   counts: Record<string, number>;
   today: string;
+  /** Project directory selected in the settings page ("_local" when none). */
+  project: string;
+  /** Project directories found on disk. */
+  projects: string[];
 }
 
 /** Settings snapshot for the UI page. */
 export async function readSettings(): Promise<SettingsView> {
   const config = await settings();
   const { memory, queue } = stores();
-  const binding = await bindingFor(null);
+  const binding = await uiBinding();
   const counts: Record<string, number> = {};
   for (const target of ["memory", "user", "key", "project", "daily"] as const) {
     counts[target] = (await memory.entriesOf(target, binding)).length;
   }
+  const pending = (await queue.read()).filter((entry) =>
+    inScope(entry, projectDirOf(binding)),
+  ).length;
   return {
     memoryEnabled: config.memoryEnabled,
     reviewEnabled: config.reviewEnabled,
     reviewInterval: config.reviewInterval,
     todoEnabled: config.todoEnabled,
     autoSummaryEnabled: config.autoSummaryEnabled !== false,
-    pending: (await queue.read()).length,
+    pending,
     pendingSummary: (config.jobs ?? []).length,
     summaryErrors: (config.jobs ?? []).filter((job) => job.error !== null).map((job) => job.error as string),
     counts,
     today: startOfDay(),
+    project: projectDirOf(binding),
+    projects: await listProjectDirs(),
   };
+}
+
+/** Project directories on disk (projects/<dir>), never paths outside the data root. */
+export async function listProjectDirs(): Promise<string[]> {
+  const root = dataRoot();
+  const names = await hostIO.listNames(vfsJoin(root, "projects"));
+  return names.filter((name) => /^[0-9A-Za-z_-]+$/.test(name)).sort();
 }
 
 export async function saveSettings(patch: Partial<SettingsView>): Promise<SettingsView> {
@@ -570,32 +679,55 @@ export async function saveSettings(patch: Partial<SettingsView>): Promise<Settin
   if (typeof patch.reviewInterval === "number" && Number.isInteger(patch.reviewInterval) && patch.reviewInterval >= 1) {
     config.reviewInterval = patch.reviewInterval;
   }
+  if (typeof patch.project === "string" && /^[0-9A-Za-z_-]+$/.test(patch.project) && patch.project !== "") {
+    const known = await listProjectDirs();
+    if (kindOfProject(patch.project) === null && !known.includes(patch.project)) {
+      return readSettings();
+    }
+    config.uiProject = patch.project;
+  }
   await PluginConfig.flush(config);
   return readSettings();
+}
+
+/** Validates a project directory name: "_local", an 8-hex hash, or a listed dir. */
+function kindOfProject(name: string): string | null {
+  if (name === PROJECT_ALL) return "local";
+  if (/^[0-9a-f]{8}$/.test(name)) return "hash";
+  return null;
 }
 
 export interface BrowseRequest {
   target: string;
   archived?: boolean;
-  index?: number;
+  /** Exact entry text the list showed the user (stable identity, not list position). */
+  entry?: string;
 }
 
-/** Lists one track's entries (or the archive) for the UI browser. */
+/** Lists one track's entries (or the archive) for the UI browser; deletes one exact entry. */
 export async function browseMemory(request: BrowseRequest): Promise<Record<string, unknown>> {
   const { memory, archive } = stores();
-  const binding = await bindingFor(null);
+  const binding = await uiBinding();
   const target = String(request.target ?? "");
   if (!MEMORY_TARGETS.includes(target)) return { ok: false, message: `无效的记忆轨 "${target}"。` };
+  if (typeof request.entry === "string" && request.entry !== "") {
+    const result = request.archived === true
+      ? await archive.removeExact(target as never, request.entry, binding)
+      : await memory.removeExact(target as never, request.entry, binding);
+    const entries = request.archived === true
+      ? await archive.entriesOf(target as never, binding)
+      : await memory.entriesOf(target as never, binding);
+    return {
+      ok: result.ok,
+      message: result.ok ? "已删除该条目。" : result.message ?? "删除失败。",
+      entries,
+      total: entries.length,
+      target,
+    };
+  }
   const entries = request.archived === true
     ? await archive.entriesOf(target as never, binding)
     : await memory.entriesOf(target as never, binding);
-  if (typeof request.index === "number" && Number.isInteger(request.index) && request.index >= 0 && request.index < entries.length) {
-    // Single-entry delete: exact whole-entry match against the on-disk text.
-    const result = request.archived === true
-      ? await archive.removeExact(target as never, entries[request.index], binding)
-      : await memory.removeExact(target as never, entries[request.index], binding);
-    return { ok: result.ok, message: result.ok ? "已删除该条目。" : result.message ?? "删除失败。", entries };
-  }
   return { ok: true, entries, total: entries.length, target };
 }
 
@@ -675,14 +807,35 @@ export async function runSummaryJob(): Promise<void> {
       );
       await PluginConfig.flush(config);
     }
-    await memory.add("project", summary, binding);
-    await memory.add("daily", summary, binding);
+    // Check both write results: a failed track keeps the job (for retry) and
+    // the succeeded track is remembered so a retry does not append twice.
+    const written = new Set(job.writtenTracks ?? []);
+    const persist = async (): Promise<void> => {
+      config.jobs = (config.jobs ?? []).map((item) =>
+        item.id === job.id ? { ...item, writtenTracks: [...written] } : item,
+      );
+      await PluginConfig.flush(config);
+    };
+    let failure: string | null = null;
+    if (!written.has("project")) {
+      const result = await memory.add("project", summary, binding);
+      if (result.ok) { written.add("project"); await persist(); }
+      else failure = result.message;
+    }
+    if (failure === null && !written.has("daily")) {
+      const result = await memory.add("daily", summary, binding);
+      if (result.ok) { written.add("daily"); await persist(); }
+      else failure = result.message;
+    }
+    if (failure !== null) {
+      throw new Error(`写入日志失败：${failure}`);
+    }
     config.jobs = (config.jobs ?? []).filter((item) => item.id !== job.id);
     await PluginConfig.flush(config);
   } catch (error) {
     const config = await settings();
     const message = error instanceof Error ? error.message : String(error);
-    // Mark the first pending job as failed so it waits for an explicit retry.
+    // Mark the job that failed so it waits for an explicit retry (kept in queue).
     const pending = (config.jobs ?? []).find((item) => item.error === null);
     if (pending !== undefined) {
       config.jobs = (config.jobs ?? []).map((item) => (item.id === pending.id ? { ...item, error: message } : item));

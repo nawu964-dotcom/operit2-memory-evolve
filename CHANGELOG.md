@@ -2,6 +2,24 @@
 
 版本号与 `plugins/packages/external/com.operit.memory_evolve/manifest.json` 的 `version` 保持一致。
 
+## 0.3.0 — 2026-12-24
+
+### 修复（市场审核意见）
+
+- 审查队列条目携带来源项目（`projectDir` / `base` / `workspace`）；设置页新增项目选择器，浏览、队列、写回都按项目隔离。
+- `memory_review` 的 `approve` / `archive` / `reject` 仅限设置页用户确认（工具侧无确认标记即拒绝）。
+- 队列与记忆删除改用条目 id / 原文精确匹配；队列与待办写入统一在目录锁内完成。
+- `dtodo` add 与 update 统一校验（空内容、提示注入措辞、单独成行的 `§`）。
+- `dtodo` 的 `done` / `update` / `remove` / `add` 支持 `date`（YYYY-MM-DD，限定 `daily/` 内）。
+- 自动日志总结分别检查两轨写入结果，`writtenTracks` 记录已写轨，重试不重复追加。
+- `memory action=search` 默认扫描所有每日日志文件。
+- 关闭待办开关后 `dtodo` 真正被禁用，设置页文案同步修正。
+
+### 验证
+
+- `tsc` 0 错误；`tests/core.test.js` 与新增断言 `tests/runtime.test.js` 全过。
+- 真机 0.3.0 安装后实测：搜索命中历史 daily 文件；`memory add key` 入队、`memory_review list` 返回 id、`memory_review approve` 被拒。
+
 ## 0.2.0 — 2026-12-24
 
 ### 新增

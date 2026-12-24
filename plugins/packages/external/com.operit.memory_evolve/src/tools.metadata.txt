@@ -17,7 +17,7 @@
       "name": "memory",
       "display": {"label": {"zh": "记忆读写", "en": "Memory"}, "icon": "Psychology"},
       "description": {
-        "zh": "读写五轨长期记忆。target：memory 全局事实 / user 用户档案 / key 项目关键记忆（add 进待确认队列）/ project 项目日志 / daily 每日日志。action：add|replace|remove|archive|list|expand|search（跨轨+归档一并搜索，只需 filter）。",
+        "zh": "读写五轨长期记忆。target：memory 全局事实 / user 用户档案 / key 项目关键记忆（add 进待确认队列）/ project 项目日志 / daily 每日日志。action：add|replace|remove|archive|list|expand|search（跨轨+归档一并搜索，只需 filter；每日日志会搜索所有日期，含历史文件）。",
         "en": "Read and write the five long-term memory tracks."
       },
       "parameters": [
@@ -26,7 +26,7 @@
         {"name": "content", "description": {"zh": "条目内容（add / replace）", "en": "Entry content"}, "type": "string", "required": false},
         {"name": "match", "description": {"zh": "唯一子串，用于 replace / remove / archive 匹配单条条目", "en": "Unique substring for replace/remove/archive"}, "type": "string", "required": false},
         {"name": "filter", "description": {"zh": "list 的关键词过滤（大小写不敏感）；search 的搜索词", "en": "list filter / search needle"}, "type": "string", "required": false},
-        {"name": "since", "description": {"zh": "list 起始日期 YYYY-MM-DD", "en": "list start date"}, "type": "string", "required": false},
+        {"name": "since", "description": {"zh": "list 起始日期 YYYY-MM-DD（daily 轨按日期跨文件查）", "en": "list start date"}, "type": "string", "required": false},
         {"name": "until", "description": {"zh": "list 结束日期 YYYY-MM-DD", "en": "list end date"}, "type": "string", "required": false},
         {"name": "limit", "description": {"zh": "list 返回条数上限", "en": "list limit"}, "type": "integer", "required": false},
         {"name": "recent", "description": {"zh": "list 按最新优先", "en": "list newest first"}, "type": "boolean", "required": false},
@@ -55,19 +55,19 @@
         {"name": "all", "description": {"zh": "list 返回全部（不截断）", "en": "list all"}, "type": "boolean", "required": false},
         {"name": "past", "description": {"zh": "list 同时查询过往每日待办", "en": "list past daily todos"}, "type": "boolean", "required": false},
         {"name": "expired", "description": {"zh": "与 past 合用，包含已过期的遗留条目", "en": "include expired past items"}, "type": "boolean", "required": false},
-        {"name": "date", "description": {"zh": "daily 轨指定日期 YYYY-MM-DD", "en": "daily track date"}, "type": "string", "required": false}
+        {"name": "date", "description": {"zh": "daily 轨指定日期 YYYY-MM-DD（list / done / update / remove 均支持）", "en": "daily track date for list/done/update/remove"}, "type": "string", "required": false}
       ]
     },
     {
       "name": "memory_review",
       "display": {"label": {"zh": "记忆审查", "en": "Memory Review"}, "icon": "Rule"},
       "description": {
-        "zh": "查看和处理记忆审查产生的待确认建议（队列），或标记本轮记忆审查已完成。action：list / approve / archive / reject / done。approve / archive / reject 需要 indices（1 起的序号数组）。",
-        "en": "Manage the suggestion queue produced by memory review."
+        "zh": "查看本项目的记忆审查待确认队列，或标记本轮记忆审查已完成。action：list（只看本项目的建议）/ done（审查计数归零）。approve / archive / reject 只能由用户在「记忆进化」设置页点击确认，模型调用会被拒绝。",
+        "en": "List this project's pending review suggestions or mark the review complete. Approve/archive/reject are user-only in the settings page."
       },
       "parameters": [
-        {"name": "action", "description": {"zh": "操作类型：list / approve / archive / reject / done", "en": "Action"}, "type": "string", "required": true},
-        {"name": "indices", "description": {"zh": "要处理的序号数组（1 起）", "en": "1-based indices"}, "type": "array", "required": false}
+        {"name": "action", "description": {"zh": "操作类型：list / done（approve / archive / reject 仅限用户在设置页确认）", "en": "Action"}, "type": "string", "required": true},
+        {"name": "ids", "description": {"zh": "条目 id（approve / archive / reject 时需要，来自 list 返回）", "en": "Entry ids from list"}, "type": "array", "required": false}
       ]
     }
   ]

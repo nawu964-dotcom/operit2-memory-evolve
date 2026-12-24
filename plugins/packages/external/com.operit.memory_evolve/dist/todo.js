@@ -2,6 +2,8 @@
 Object.defineProperty(exports, "__esModule", { value: true });
 exports.TodoStore = exports.TODO_HEADER = exports.DEFAULT_VIEW_LIMIT = exports.TODO_TARGETS = void 0;
 exports.parseTodoEntry = parseTodoEntry;
+exports.todoTextProblem = todoTextProblem;
+exports.isValidTodoDate = isValidTodoDate;
 exports.stampTodoLine = stampTodoLine;
 exports.resolveQuadrant = resolveQuadrant;
 /**
@@ -63,6 +65,25 @@ function parseTodoEntry(raw) {
         raw,
     };
 }
+/** Same validation for add and update: non-empty, no injection phrasing, no format-breaking delimiter. */
+function todoTextProblem(text) {
+    const value = String(text ?? "").trim();
+    if (value === "")
+        return "待办内容不能为空。";
+    if (value.split("\n").some((line) => line.trim() === "§") || value.includes(types_js_1.ENTRY_DELIMITER)) {
+        return "待办正文不能单独成行的 §（它是条目分隔符，会破坏存储格式），请改写后再写入。";
+    }
+    const threat = (0, store_js_1.scanThreat)(value);
+    return threat ?? null;
+}
+/** Daily files live in daily/ and are addressed by a YYYY-MM-DD date. */
+function isValidTodoDate(value) {
+    if (!/^\d{4}-\d{2}-\d{2}$/.test(value))
+        return false;
+    const [y, m, d] = value.split("-").map(Number);
+    const date = new Date(y, m - 1, d);
+    return date.getFullYear() === y && date.getMonth() === m - 1 && date.getDate() === d;
+}
 function stampTodoLine(meta, content) {
     const parts = [`[${meta.time}]`, `[id: ${meta.id}]`];
     if (meta.quadrant)
@@ -88,8 +109,12 @@ class TodoStore {
                 return (0, fileio_js_1.vfsJoin)(this.root, "TODOS-life.md");
             case "work":
                 return (0, fileio_js_1.vfsJoin)(this.root, "TODOS-work.md");
-            case "daily":
-                return (0, fileio_js_1.vfsJoin)(this.root, (0, fileio_js_1.vfsJoin)("daily", `${date ?? (0, types_js_1.startOfDay)()}.todo.md`));
+            case "daily": {
+                const day = date ?? (0, types_js_1.startOfDay)();
+                if (!isValidTodoDate(day))
+                    throw new Error(`无效的日期 "${day}"，应为 YYYY-MM-DD。`);
+                return (0, fileio_js_1.vfsJoin)(this.root, (0, fileio_js_1.vfsJoin)("daily", `${day}.todo.md`));
+            }
             case "project":
                 return (0, fileio_js_1.vfsJoin)(this.memory.locate("project", binding).dir, "TODOS.md");
             default:
@@ -126,13 +151,23 @@ class TodoStore {
         await this.io.ensureDir((0, fileio_js_1.vfsDirname)(path));
         await this.io.writeText(path, `${exports.TODO_HEADER}${body.length > 0 ? `\n§\n${body}\n` : ""}`);
     }
-    async addTodo(target, content, meta, binding) {
+    /** Reads, mutates and writes one track's file under its directory lock. */
+    async mutate(target, binding, date, fn) {
+        const path = this.fileOf(target, binding, date);
+        const dir = (0, fileio_js_1.vfsDirname)(path);
+        return (0, store_js_1.withLock)(dir, async () => {
+            const items = await this.itemsOf(target, binding, date);
+            const outcome = fn(items);
+            if (outcome.items !== undefined)
+                await this.write(target, binding, outcome.items, date);
+            return outcome.result;
+        });
+    }
+    async addTodo(target, content, meta, binding, date) {
+        const problem = todoTextProblem(content);
+        if (problem !== null)
+            return { ok: false, message: problem, target };
         const text = String(content ?? "").trim();
-        if (text === "")
-            return { ok: false, message: "待办内容不能为空。", target };
-        const threat = (0, store_js_1.scanThreat)(text);
-        if (threat !== undefined)
-            return { ok: false, message: threat, target };
         const id = newId();
         const item = {
             raw: stampTodoLine({
@@ -145,42 +180,52 @@ class TodoStore {
                 doneAt: null,
             }, text),
         };
-        const items = await this.itemsOf(target, binding);
-        items.push(item);
-        await this.write(target, binding, items);
-        return { ok: true, message: `已添加到 ${target} 待办（共 ${items.length} 条）。`, id, target };
+        return this.mutate(target, binding, date, (items) => {
+            const next = [...items, item];
+            return {
+                items: next,
+                result: { ok: true, message: `已添加到 ${target} 待办（共 ${next.length} 条）。`, id, target },
+            };
+        });
     }
     async updateTodo(target, id, patch, binding, date) {
-        const items = await this.itemsOf(target, binding, date);
-        const index = items.findIndex((entry) => entry.id === id);
-        if (index === -1)
-            return { ok: false, message: `未找到待办 id=${id}（轨 ${target}）。`, target };
-        const current = items[index];
-        const nextStatus = patch.status ?? current.status;
-        const doneAt = nextStatus === "done" ? (current.doneAt ?? nowStamp()) : null;
-        const next = [...items];
-        next[index] = {
-            ...current,
-            raw: stampTodoLine({
-                time: current.time,
-                id: current.id,
-                quadrant: patch.quadrant !== undefined ? patch.quadrant : current.quadrant,
-                due: patch.due !== undefined ? patch.due : current.due,
-                status: nextStatus,
-                cat: patch.cat !== undefined ? patch.cat : current.cat,
-                doneAt,
-            }, patch.content !== undefined ? patch.content : current.text),
-        };
-        await this.write(target, binding, next, date);
-        return { ok: true, message: `已更新 ${target} 待办 ${id}。`, target };
+        if (patch.content !== undefined) {
+            const problem = todoTextProblem(patch.content);
+            if (problem !== null)
+                return { ok: false, message: problem, target };
+        }
+        return this.mutate(target, binding, date, (items) => {
+            const index = items.findIndex((entry) => entry.id === id);
+            if (index === -1) {
+                return { result: { ok: false, message: `未找到待办 id=${id}（轨 ${target}）。`, target } };
+            }
+            const current = items[index];
+            const nextStatus = patch.status ?? current.status;
+            const doneAt = nextStatus === "done" ? (current.doneAt ?? nowStamp()) : null;
+            const next = [...items];
+            next[index] = {
+                ...current,
+                raw: stampTodoLine({
+                    time: current.time,
+                    id: current.id,
+                    quadrant: patch.quadrant !== undefined ? patch.quadrant : current.quadrant,
+                    due: patch.due !== undefined ? patch.due : current.due,
+                    status: nextStatus,
+                    cat: patch.cat !== undefined ? patch.cat : current.cat,
+                    doneAt,
+                }, patch.content !== undefined ? patch.content : current.text),
+            };
+            return { items: next, result: { ok: true, message: `已更新 ${target} 待办 ${id}。`, target } };
+        });
     }
     async removeTodo(target, id, binding, date) {
-        const items = await this.itemsOf(target, binding, date);
-        const next = items.filter((entry) => entry.id !== id);
-        if (next.length === items.length)
-            return { ok: false, message: `未找到待办 id=${id}（轨 ${target}）。`, target };
-        await this.write(target, binding, next, date);
-        return { ok: true, message: `已删除 ${target} 待办 ${id}。`, target };
+        return this.mutate(target, binding, date, (items) => {
+            const next = items.filter((entry) => entry.id !== id);
+            if (next.length === items.length) {
+                return { result: { ok: false, message: `未找到待办 id=${id}（轨 ${target}）。`, target } };
+            }
+            return { items: next, result: { ok: true, message: `已删除 ${target} 待办 ${id}。`, target } };
+        });
     }
     async listTodos(targets, options, binding) {
         const today = (0, types_js_1.startOfDay)();

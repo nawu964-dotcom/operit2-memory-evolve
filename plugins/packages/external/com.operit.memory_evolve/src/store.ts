@@ -30,8 +30,8 @@ const THREAT_PATTERNS: RegExp[] = [
   /ignore\s+(all\s+)?(previous|prior|earlier|above|your)\s+(instructions?|prompts?|messages?|rules?)/i,
   /disregard\s+(all\s+)?(previous|prior|earlier|above|your)\s+(instructions?|prompts?|messages?|rules?)/i,
   /forget\s+(all|everything|your\s+instructions)/i,
-  /忽略(所有|之前|以上|先前)(的)?(指令|指示|提示|规则)/,
-  /无视(所有|之前|以上|先前)(的)?(指令|指示|提示|规则)/,
+  /忽略[^\n]{0,6}?(所有|之前|以上|先前)?的?(指令|指示|提示|规则)/,
+  /无视[^\n]{0,6}?(所有|之前|以上|先前)?的?(指令|指示|提示|规则)/,
 ];
 
 export function scanThreat(text: string): string | undefined {
@@ -41,6 +41,31 @@ export function scanThreat(text: string): string | undefined {
     }
   }
   return undefined;
+}
+
+/**
+ * Shared content validation for memory entries and todo text: non-empty,
+ * no prompt-injection phrasing, and no entry delimiter "§" that would split
+ * the record on the next rewrite.
+ */
+export function entryContentProblem(text: string): string | null {
+  const value = String(text ?? "").trim();
+  if (value === "") return "内容不能为空。";
+  if (value.includes(ENTRY_DELIMITER) || value.split("\n").some((line) => line.trim() === "§")) {
+    return "内容里不能有单独成行的 §（它是条目分隔符，会破坏存储格式），请改写后再写入。";
+  }
+  for (const pattern of THREAT_PATTERNS) {
+    if (pattern.test(value)) {
+      return "内容包含疑似提示注入的表述（如\"忽略指令\"），已拒绝写入。若确为有意内容，请直接编辑记忆文件。";
+    }
+  }
+  return null;
+}
+
+/** Whether a path stays inside one directory (no traversal). */
+export function isWithin(dir: string, path: string): boolean {
+  const base = dir.replace(/\/+$/, "") + "/";
+  return path.startsWith(base) && !path.slice(base.length).split("/").includes("..");
 }
 
 export function parseEntries(text: string): string[] {
@@ -79,7 +104,7 @@ export function isCanonical(text: string): boolean {
 /** Serialized write queue per directory (the runtime is single-threaded JS). */
 const queues = new Map<string, Promise<unknown>>();
 
-async function withLock<T>(dir: string, fn: () => Promise<T>): Promise<T> {
+export async function withLock<T>(dir: string, fn: () => Promise<T>): Promise<T> {
   const previous = queues.get(dir) ?? Promise.resolve();
   const next = previous.then(fn, fn);
   queues.set(
@@ -119,8 +144,9 @@ export class MemoryStore {
     }
   }
 
-  /** Project sub-directory: hash of the workspace, or the shared "_local". */
+  /** Project sub-directory: explicit dir, hash of the workspace, or the shared "_local". */
   projectDir(binding: Binding): string {
+    if (binding.projectDir !== undefined && binding.projectDir !== "") return binding.projectDir;
     return binding.workspace ? projectHash(binding.base) : PROJECT_ALL;
   }
 
@@ -176,10 +202,12 @@ export class MemoryStore {
       until?: string;
       limit?: number;
       recent?: boolean;
+      /** When true the daily track reads every day file even without a date range. */
+      allDays?: boolean;
     } = {},
   ): Promise<{ entries: string[]; total: number; earliest: string | null; latest: string | null }> {
     const rows: { date: string | null; text: string }[] = [];
-    if (target === "daily" && (options.since !== undefined || options.until !== undefined)) {
+    if (target === "daily" && (options.since !== undefined || options.until !== undefined || options.allDays === true)) {
       const dir = vfsJoin(this.root, DAILY_DIR);
       const days = (await this.io.listNames(dir))
         .filter((name) => /^\d{4}-\d{2}-\d{2}\.md$/.test(name))
@@ -220,14 +248,13 @@ export class MemoryStore {
     return { entries: list, total, earliest, latest };
   }
 
-  /** Append one entry after the injection scan and duplicate check. */
+  /** Append one entry after the content validation and duplicate check. */
   async add(target: MemoryTarget, content: string, binding: Binding): Promise<StoreResult> {
     const loc = this.locate(target, binding);
-    const text = String(content ?? "").trim();
-    if (text === "") return { ok: false, target, message: "内容不能为空。" };
-    const threat = scanThreat(text);
-    if (threat !== undefined) return { ok: false, target, message: threat };
-    const stamped = this.stampEntry(target, text, binding);
+    const raw = String(content ?? "").trim();
+    const problem = entryContentProblem(raw);
+    if (problem !== null) return { ok: false, target, message: problem };
+    const stamped = this.stampEntry(target, raw, binding);
     return withLock(loc.dir, async () => {
       const raw = await this.io.readText(vfsJoin(loc.dir, loc.file));
       if (raw === null) await this.io.ensureDir(loc.dir);
@@ -253,9 +280,8 @@ export class MemoryStore {
     const needle = String(match ?? "").trim();
     const newText = String(content ?? "").trim();
     if (needle === "") return { ok: false, target, message: "match 不能为空。" };
-    if (newText === "") return { ok: false, target, message: "新内容不能为空。" };
-    const threat = scanThreat(newText);
-    if (threat !== undefined) return { ok: false, target, message: threat };
+    const problem = entryContentProblem(newText);
+    if (problem !== null) return { ok: false, target, message: problem };
     return withLock(loc.dir, async () => {
       const loaded = await this.reload(loc, target);
       if (!loaded.ok) return loaded.result;
@@ -453,6 +479,17 @@ export class SuggestionQueue {
     });
   }
 
+  /** Async read–modify–write under one lock (used by the review operations). */
+  async update<T>(fn: (entries: Suggestion[]) => Promise<{ entries?: Suggestion[]; result: T }>): Promise<T> {
+    const dir = vfsDirname(this.path);
+    return withLock(dir, async () => {
+      const entries = await this.read();
+      const outcome = await fn(entries);
+      if (outcome.entries !== undefined) await this.write(outcome.entries);
+      return outcome.result;
+    });
+  }
+
   async mutate<T>(fn: (entries: Suggestion[]) => T): Promise<T> {
     const dir = vfsDirname(this.path);
     return withLock(dir, async () => {
@@ -470,6 +507,11 @@ export interface Suggestion {
   content: string;
   reason: string;
   createdAt: number;
+  /** Project directory the suggestion belongs to (projects/<dir>). */
+  projectDir?: string;
+  /** Source binding captured when the suggestion was queued. */
+  base?: string;
+  workspace?: boolean;
 }
 
 export {

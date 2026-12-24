@@ -2,11 +2,14 @@
 Object.defineProperty(exports, "__esModule", { value: true });
 exports.timeStamp = exports.startOfDay = exports.SuggestionQueue = exports.ArchiveStore = exports.MemoryStore = exports.DAILY_DIR = exports.PROJECT_ALL = void 0;
 exports.scanThreat = scanThreat;
+exports.entryContentProblem = entryContentProblem;
+exports.isWithin = isWithin;
 exports.parseEntries = parseEntries;
 exports.serializeEntries = serializeEntries;
 exports.extractEntryDate = extractEntryDate;
 exports.stripEntrySummary = stripEntrySummary;
 exports.isCanonical = isCanonical;
+exports.withLock = withLock;
 /**
  * Persistent five-track memory store, ported from dsh-memory-evolve.
  *
@@ -32,8 +35,8 @@ const THREAT_PATTERNS = [
     /ignore\s+(all\s+)?(previous|prior|earlier|above|your)\s+(instructions?|prompts?|messages?|rules?)/i,
     /disregard\s+(all\s+)?(previous|prior|earlier|above|your)\s+(instructions?|prompts?|messages?|rules?)/i,
     /forget\s+(all|everything|your\s+instructions)/i,
-    /忽略(所有|之前|以上|先前)(的)?(指令|指示|提示|规则)/,
-    /无视(所有|之前|以上|先前)(的)?(指令|指示|提示|规则)/,
+    /忽略[^\n]{0,6}?(所有|之前|以上|先前)?的?(指令|指示|提示|规则)/,
+    /无视[^\n]{0,6}?(所有|之前|以上|先前)?的?(指令|指示|提示|规则)/,
 ];
 function scanThreat(text) {
     for (const pattern of THREAT_PATTERNS) {
@@ -42,6 +45,30 @@ function scanThreat(text) {
         }
     }
     return undefined;
+}
+/**
+ * Shared content validation for memory entries and todo text: non-empty,
+ * no prompt-injection phrasing, and no entry delimiter "§" that would split
+ * the record on the next rewrite.
+ */
+function entryContentProblem(text) {
+    const value = String(text ?? "").trim();
+    if (value === "")
+        return "内容不能为空。";
+    if (value.includes(types_js_1.ENTRY_DELIMITER) || value.split("\n").some((line) => line.trim() === "§")) {
+        return "内容里不能有单独成行的 §（它是条目分隔符，会破坏存储格式），请改写后再写入。";
+    }
+    for (const pattern of THREAT_PATTERNS) {
+        if (pattern.test(value)) {
+            return "内容包含疑似提示注入的表述（如\"忽略指令\"），已拒绝写入。若确为有意内容，请直接编辑记忆文件。";
+        }
+    }
+    return null;
+}
+/** Whether a path stays inside one directory (no traversal). */
+function isWithin(dir, path) {
+    const base = dir.replace(/\/+$/, "") + "/";
+    return path.startsWith(base) && !path.slice(base.length).split("/").includes("..");
 }
 function parseEntries(text) {
     return text
@@ -100,8 +127,10 @@ class MemoryStore {
                 throw new Error(`memory-evolve: 无效的记忆轨 "${String(target)}"`);
         }
     }
-    /** Project sub-directory: hash of the workspace, or the shared "_local". */
+    /** Project sub-directory: explicit dir, hash of the workspace, or the shared "_local". */
     projectDir(binding) {
+        if (binding.projectDir !== undefined && binding.projectDir !== "")
+            return binding.projectDir;
         return binding.workspace ? (0, types_js_1.projectHash)(binding.base) : exports.PROJECT_ALL;
     }
     pathOf(target, binding) {
@@ -148,7 +177,7 @@ class MemoryStore {
      */
     async query(target, binding, options = {}) {
         const rows = [];
-        if (target === "daily" && (options.since !== undefined || options.until !== undefined)) {
+        if (target === "daily" && (options.since !== undefined || options.until !== undefined || options.allDays === true)) {
             const dir = (0, fileio_js_1.vfsJoin)(this.root, exports.DAILY_DIR);
             const days = (await this.io.listNames(dir))
                 .filter((name) => /^\d{4}-\d{2}-\d{2}\.md$/.test(name))
@@ -199,16 +228,14 @@ class MemoryStore {
             list = list.slice(0, Math.floor(limit));
         return { entries: list, total, earliest, latest };
     }
-    /** Append one entry after the injection scan and duplicate check. */
+    /** Append one entry after the content validation and duplicate check. */
     async add(target, content, binding) {
         const loc = this.locate(target, binding);
-        const text = String(content ?? "").trim();
-        if (text === "")
-            return { ok: false, target, message: "内容不能为空。" };
-        const threat = scanThreat(text);
-        if (threat !== undefined)
-            return { ok: false, target, message: threat };
-        const stamped = this.stampEntry(target, text, binding);
+        const raw = String(content ?? "").trim();
+        const problem = entryContentProblem(raw);
+        if (problem !== null)
+            return { ok: false, target, message: problem };
+        const stamped = this.stampEntry(target, raw, binding);
         return withLock(loc.dir, async () => {
             const raw = await this.io.readText((0, fileio_js_1.vfsJoin)(loc.dir, loc.file));
             if (raw === null)
@@ -235,11 +262,9 @@ class MemoryStore {
         const newText = String(content ?? "").trim();
         if (needle === "")
             return { ok: false, target, message: "match 不能为空。" };
-        if (newText === "")
-            return { ok: false, target, message: "新内容不能为空。" };
-        const threat = scanThreat(newText);
-        if (threat !== undefined)
-            return { ok: false, target, message: threat };
+        const problem = entryContentProblem(newText);
+        if (problem !== null)
+            return { ok: false, target, message: problem };
         return withLock(loc.dir, async () => {
             const loaded = await this.reload(loc, target);
             if (!loaded.ok)
@@ -432,6 +457,17 @@ class SuggestionQueue {
             entries.push(entry);
             await this.write(entries);
             return entries.length;
+        });
+    }
+    /** Async read–modify–write under one lock (used by the review operations). */
+    async update(fn) {
+        const dir = (0, fileio_js_1.vfsDirname)(this.path);
+        return withLock(dir, async () => {
+            const entries = await this.read();
+            const outcome = await fn(entries);
+            if (outcome.entries !== undefined)
+                await this.write(outcome.entries);
+            return outcome.result;
         });
     }
     async mutate(fn) {

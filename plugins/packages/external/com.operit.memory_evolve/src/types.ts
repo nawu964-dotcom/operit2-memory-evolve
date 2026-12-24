@@ -14,6 +14,8 @@ export interface Binding {
   base: string;
   /** True when the base is a real workspace directory. */
   workspace: boolean;
+  /** Explicit projects/<dir> name (used by the settings page project picker). */
+  projectDir?: string;
 }
 
 export interface MemoryEntryRow {

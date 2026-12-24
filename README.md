@@ -12,7 +12,7 @@
 
 ## 下载
 
-- **最新版 [v0.2.0](https://github.com/nawu964-dotcom/operit2-memory-evolve/releases/download/v0.2.0/com.operit.memory_evolve-0.2.0.toolpkg)** — `com.operit.memory_evolve-0.2.0.toolpkg`
+- **最新版 [v0.3.0](https://github.com/nawu964-dotcom/operit2-memory-evolve/releases/download/v0.3.0/com.operit.memory_evolve-0.3.0.toolpkg)** — `com.operit.memory_evolve-0.3.0.toolpkg`
 - 全部版本：[Releases](https://github.com/nawu964-dotcom/operit2-memory-evolve/releases)
 
 SHA256 与字节数写在对应 Release 说明里。
@@ -63,6 +63,19 @@ SUGGESTIONS.jsonl              待确认队列
 
 没有绑定工作区的会话共用 `projects/_local/`。
 
+## v0.3.0 更新内容
+
+### 修复（按市场审核意见）
+
+1. **记忆审查严格隔离**：待确认队列条目带来源项目（`projectDir` / `base` / `workspace`），设置页新增项目选择器；浏览、队列、统计与写回全部跟随所选项目，不再跨项目错写。
+2. **审查结果必须由用户确认**：`memory_review` 的 `approve` / `archive` / `reject` 在工具侧一律拒绝（设置页点击按钮才带确认标记），模型不能自行采纳队列条目。
+3. **稳定标识 + 串行化**：队列与记忆删除改用条目 id / 原文精确匹配，不再依赖列表序号；队列读改写与待办写入统一在同一把目录锁内完成。
+4. **待办校验统一**：`dtodo` 的 add 与 update 走同一套校验（空内容、提示注入措辞、单独成行的 `§` 都拒绝）；快照里的待办小节标明为用户输入数据。
+5. **每日待办按指定日期执行**：`done` / `update` / `remove` / `add` 均支持 `date`，日期必须是 `YYYY-MM-DD` 且文件限定在 `daily/` 内。
+6. **自动日志总结不丢任务不重复**：两轨写入分别检查结果，失败留在队列可重试；已成功写入的轨记到 `writtenTracks`，重试不会重复追加。
+7. **搜索覆盖历史每日日志**：`memory action=search` 默认扫描 `daily/` 下所有日期文件。
+8. **待办开关生效**：设置页关闭「启用待办」后 `dtodo` 工具拒绝执行并给出提示，文案同步为「开启时允许 AI 使用 dtodo 工具，并在快照列出到期待办」。
+
 ## v0.2.0 更新内容
 
 ### 新增
@@ -105,9 +118,9 @@ cd ../../../.. && python3 build_toolpkg.py   # 打包并校验文档版本一致
 
 | 位置 | 形式 |
 | --- | --- |
-| `manifest.json` → `version` | `0.2.0` |
-| git tag | `v0.2.0` |
-| Release 附件名 | `com.operit.memory_evolve-0.2.0.toolpkg` |
+| `manifest.json` → `version` | `0.3.0` |
+| git tag | `v0.3.0` |
+| Release 附件名 | `com.operit.memory_evolve-0.3.0.toolpkg` |
 
 自查：
 
@@ -121,7 +134,7 @@ ls artifacts/*.toolpkg
 
 | 插件 | ID | 版本 | 说明 |
 | --- | --- | --- | --- |
-| [记忆进化](plugins/packages/external/com.operit.memory_evolve/README.md) | `com.operit.memory_evolve` | 0.2.0 | 五轨长期记忆、四轨待办与记忆审查队列 |
+| [记忆进化](plugins/packages/external/com.operit.memory_evolve/README.md) | `com.operit.memory_evolve` | 0.3.0 | 五轨长期记忆、四轨待办与记忆审查队列 |
 
 ## 反馈
 
