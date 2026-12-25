@@ -7,7 +7,7 @@ export interface SnapshotOptions {
   reviewInterval: number;
   turnsSinceReview: number;
   todoEnabled: boolean;
-  /** Formatted lines for todos that need attention (overdue / today / project). */
+  /** Formatted lines for todos that need attention: overdue, due today, any unfinished project todo, q1/q2 life/work todos, and today's daily todos. */
   dueTodos?: string[];
 }
 

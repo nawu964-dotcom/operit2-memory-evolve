@@ -12,7 +12,7 @@
 
 ## 下载
 
-- **最新版 [v1.0.5](https://github.com/nawu964-dotcom/operit2-memory-evolve/releases/download/v1.0.5/com.operit.memory_evolve-1.0.5.toolpkg)** — `com.operit.memory_evolve-1.0.5.toolpkg`
+- **最新版 [v1.0.6](https://github.com/nawu964-dotcom/operit2-memory-evolve/releases/download/v1.0.6/com.operit.memory_evolve-1.0.6.toolpkg)** — `com.operit.memory_evolve-1.0.6.toolpkg`
 - 全部版本：[Releases](https://github.com/nawu964-dotcom/operit2-memory-evolve/releases)
 
 SHA256 与字节数写在对应 Release 说明里。
@@ -32,7 +32,7 @@ AI 的对话是一次性的：换个会话、隔一天，它就忘了你是谁�
 
 - **五轨记忆**：`user` / `memory` / `key` / `project` / `daily`。条目以 `§` 分隔、自动盖日期戳，写入带提示注入扫描；`replace` / `remove` 要求唯一子串匹配，手工改过的文件拒绝整文件重写（漂移保护）。
 - **跨轨搜索**：`memory action=search filter=关键词` 一次扫描五个轨和三份归档，返回所在轨与条目。
-- **系统提示快照注入**：`user` / `memory` / `key` 自动注入系统提示；同时列出“需要关注的待办”（逾期 / 今日到期 / 当前项目未完成）。`project` 与 `daily` 不注入，避免每轮改动破坏提示缓存。
+- **系统提示快照注入**：`user` / `memory` / `key` 自动注入系统提示；同时列出“需要关注的待办”：逾期、今日到期、当前项目未完成的待办，`life` / `work` 中重要（q1）与重要不紧急（q2）的未完成项，以及当天 `daily` 未完成项——未到截止日或没有截止日期的也会被带上。`project` 与 `daily` 日志不注入，避免每轮改动破坏提示缓存。
 - **四轨待办（dtodo）**：`life` / `work` / `project` / `daily`，四象限、截止日期、状态、分类；默认列表只给需要关注的那几条。
 - **自动日志总结**：AI 回复落盘后入队，60 秒宿主时钟让模型生成一句进展，追加到项目日志与每日日志；队列持久化，失败可在设置页重试。
 - **记忆审查队列**：AI 写 `key` 轨先进待确认队列（`SUGGESTIONS.jsonl`），你在设置页采纳 / 归档 / 拒绝才真正写入。
@@ -62,6 +62,18 @@ SUGGESTIONS.jsonl              待确认队列
 ```
 
 没有绑定工作区的会话共用 `projects/_local/`。
+
+## v1.0.6 更新内容
+
+### 修复（第三轮市场审核意见）
+
+1. 设置页队列请求结构统一：`settings.ui.ts` 发 `memory_evolve.reviewUi` 的参数改为顶层字段（`action` / `project` / `ids` / `entryProject` / `target`），与 `runtime.ts` 处理器一致；已用真实 IPC 负载验证列出、采纳、归档、拒绝、归属全流程。
+2. 项目校验补齐：队列采纳 / 归档 / 拒绝必须带条目加载时的项目标识 `entryProject`，缺失或不匹配一律拒绝；归属操作校验来源必须是「未归属」（页面项目与条目标识都匹配）且目标是真实项目；记忆浏览删除同样必须带条目加载时的项目标识。
+3. 入队回执只报本次结果，不再返回任何队列计数。
+4. 坏行备份失败时保留原始行文本（不再 `trim()`）。
+5. 日志总结重试不丢原对话：生成总结时保留原对话片段，仅在任务完成后清空；缺片段的任务给出明确错误。
+6. 日志总结写入按任务 ID 去重：日志带 `[job:任务ID]` 稳定标记，中断重试不会因日期变化重复追加；重试后的任务标记 `retained`，完成前不会被队列上限淘汰。
+7. 文案修正：「到期待办」改为「需要关注的待办」并写明范围。
 
 ## v1.0.5 更新内容
 
@@ -146,9 +158,9 @@ cd ../../../.. && python3 build_toolpkg.py   # 打包并校验文档版本一致
 
 | 位置 | 形式 |
 | --- | --- |
-| `manifest.json` → `version` | `1.0.5` |
-| git tag | `v1.0.5` |
-| Release 附件名 | `com.operit.memory_evolve-1.0.5.toolpkg` |
+| `manifest.json` → `version` | `1.0.6` |
+| git tag | `v1.0.6` |
+| Release 附件名 | `com.operit.memory_evolve-1.0.6.toolpkg` |
 
 自查：
 
@@ -162,7 +174,7 @@ ls artifacts/*.toolpkg
 
 | 插件 | ID | 版本 | 说明 |
 | --- | --- | --- | --- |
-| [记忆进化](plugins/packages/external/com.operit.memory_evolve/README.md) | `com.operit.memory_evolve` | 1.0.5 | 五轨长期记忆、四轨待办与记忆审查队列 |
+| [记忆进化](plugins/packages/external/com.operit.memory_evolve/README.md) | `com.operit.memory_evolve` | 1.0.6 | 五轨长期记忆、四轨待办与记忆审查队列 |
 
 ## 反馈
 

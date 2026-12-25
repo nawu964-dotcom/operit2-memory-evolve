@@ -67,12 +67,13 @@ const { memoryAction, browseMemory, todoAction, reviewAction, reviewUiAction, co
   assert.strictEqual(empty.ok, false);
 
   // browse: list one track, then delete the exact entry the list showed
-  const listed = await browseMemory({ target: "memory" });
+  // (deletion needs the project marker the list was loaded under)
+  const listed = await browseMemory({ target: "memory", project: "_local" });
   assert.strictEqual(listed.ok, true);
   assert.strictEqual(listed.entries.length, 1);
-  const removed = await browseMemory({ target: "memory", entry: listed.entries[0] });
+  const removed = await browseMemory({ target: "memory", entry: listed.entries[0], project: "_local" });
   assert.strictEqual(removed.ok, true);
-  const after = await browseMemory({ target: "memory" });
+  const after = await browseMemory({ target: "memory", project: "_local" });
   assert.strictEqual(after.entries.length, 0);
 
   // daily todo: date is honored by done/update/remove and validated
@@ -104,13 +105,19 @@ const { memoryAction, browseMemory, todoAction, reviewAction, reviewUiAction, co
   const forged = await reviewAction({ action: "approve", ids: [queueList.items[0].id], userConfirmed: true }, "chat-1");
   assert.strictEqual(forged.ok, false);
   // the settings-page channel accepts it only with the project the page showed
-  const wrongProject = await reviewUiAction({ action: "approve", ids: [queueList.items[0].id], project: "bad/../name" });
+  const wrongProject = await reviewUiAction({ action: "approve", ids: [queueList.items[0].id], project: "bad/../name", entryProject: "_local" });
   assert.strictEqual(wrongProject.ok, false, JSON.stringify(wrongProject));
-  const unknownProject = await reviewUiAction({ action: "approve", ids: [queueList.items[0].id], project: "deadbeef" });
+  const unknownProject = await reviewUiAction({ action: "approve", ids: [queueList.items[0].id], project: "deadbeef", entryProject: "_local" });
   assert.strictEqual(unknownProject.ok, false, JSON.stringify(unknownProject));
+  // 1.0.6: missing or mismatched entry project marker is rejected (never falls back to the current selection)
+  const noMarker = await reviewUiAction({ action: "approve", ids: [queueList.items[0].id], project: "_local" });
+  assert.strictEqual(noMarker.ok, false, JSON.stringify(noMarker));
+  const wrongMarker = await reviewUiAction({ action: "approve", ids: [queueList.items[0].id], project: "_local", entryProject: "deadbeef" });
+  assert.strictEqual(wrongMarker.ok, true, JSON.stringify(wrongMarker));
+  assert.ok(wrongMarker.message.includes("所属项目与页面不一致"), wrongMarker.message);
   const stillThere = await reviewAction({ action: "list" }, "chat-1");
   assert.strictEqual(stillThere.items.length, 1, JSON.stringify(stillThere));
-  const ok = await reviewUiAction({ action: "approve", ids: [queueList.items[0].id], project: "_local" });
+  const ok = await reviewUiAction({ action: "approve", ids: [queueList.items[0].id], project: "_local", entryProject: "_local" });
   assert.strictEqual(ok.ok, true, JSON.stringify(ok));
   assert.strictEqual((await reviewAction({ action: "list" }, "chat-1")).items.length, 0);
 
@@ -264,16 +271,18 @@ const { memoryAction, browseMemory, todoAction, reviewAction, reviewUiAction, co
   assert.strictEqual(toolApprove.ok, false);
   // 1.0.5 (审核意见 1): no chat id ⇒ no queue read (never falls back to the page's project)
   assert.strictEqual((await reviewAction({ action: "list" }, null)).ok, false);
-  // 1.0.5 (审核意见 1): the enqueue receipt reports this project's count only
-  // (not the whole space's total): plant an entry in another project first.
+  // 1.0.5 (审核意见 1): the enqueue receipt reports only this enqueue result (no shared bucket count)
   fs2.appendFileSync(
     path.join(memoryRoot, "SUGGESTIONS.jsonl"),
     JSON.stringify({ id: "other-proj-1", target: "key", content: "别项目建议", reason: "r", createdAt: 1, projectDir: "deadbeef", workspace: true }) + "\n",
   );
-  const localBefore = (await reviewUiAction({ action: "list", project: "_local" })).items.length;
   const enq = await memoryAction({ action: "add", target: "key", content: "入队计数测试" }, "chat-proj");
   assert.strictEqual(enq.ok, true);
-  assert.ok(enq.message.includes(`本项目 ${localBefore + 1} 条`), enq.message);
+  assert.ok(!/\d+\s*条/.test(enq.message), "receipt must not report any queue count: " + enq.message);
+  // 1.0.6: no chat id ⇒ enqueue goes to unassigned, receipt still reports no count
+  const enqNoChat = await memoryAction({ action: "add", target: "key", content: "无会话入队测试" }, null);
+  assert.strictEqual(enqNoChat.ok, true);
+  assert.ok(!/\d+\s*条/.test(enqNoChat.message), enqNoChat.message);
 
   // 1.0.5 (审核意见 2): queue projects (even without an on-disk dir) appear in the selector
   const settingsView = await readSettings();
@@ -290,20 +299,41 @@ const { memoryAction, browseMemory, todoAction, reviewAction, reviewUiAction, co
   assert.strictEqual(unassignedList.ok, true, JSON.stringify(unassignedList));
   assert.strictEqual(unassignedList.items.length, 1);
   // unassigned entries cannot be approved into a project until attributed
-  const blockedApprove = await reviewUiAction({ action: "approve", ids: ["legacy-1"], project: "__unassigned__" });
+  const blockedApprove = await reviewUiAction({ action: "approve", ids: ["legacy-1"], project: "__unassigned__", entryProject: "__unassigned__" });
   assert.strictEqual(blockedApprove.ok, true, JSON.stringify(blockedApprove));
   assert.ok(blockedApprove.message.includes("来源项目不明"), blockedApprove.message);
+  // 1.0.6: assign requires the source bucket to be unassigned, entry marker unassigned, and a real target
+  const assignWrongSource = await reviewUiAction({ action: "assign", ids: ["legacy-1"], project: "_local", entryProject: "__unassigned__", target: "_local" });
+  assert.strictEqual(assignWrongSource.ok, false, JSON.stringify(assignWrongSource));
+  const assignWrongMarker = await reviewUiAction({ action: "assign", ids: ["legacy-1"], project: "__unassigned__", entryProject: "_local", target: "_local" });
+  assert.strictEqual(assignWrongMarker.ok, false, JSON.stringify(assignWrongMarker));
+  const assignNoMarker = await reviewUiAction({ action: "assign", ids: ["legacy-1"], project: "__unassigned__", target: "_local" });
+  assert.strictEqual(assignNoMarker.ok, false, JSON.stringify(assignNoMarker));
+  const assignBadTarget = await reviewUiAction({ action: "assign", ids: ["legacy-1"], project: "__unassigned__", entryProject: "__unassigned__", target: "no-such-project" });
+  assert.strictEqual(assignBadTarget.ok, false, JSON.stringify(assignBadTarget));
+  const assignToUnassigned = await reviewUiAction({ action: "assign", ids: ["legacy-1"], project: "__unassigned__", entryProject: "__unassigned__", target: "__unassigned__" });
+  assert.strictEqual(assignToUnassigned.ok, false, JSON.stringify(assignToUnassigned));
   // user attributes it to _local, then approves
-  const assigned = await reviewUiAction({ action: "assign", ids: ["legacy-1"], project: "__unassigned__", target: "_local" });
+  const assigned = await reviewUiAction({ action: "assign", ids: ["legacy-1"], project: "__unassigned__", entryProject: "__unassigned__", target: "_local" });
   assert.strictEqual(assigned.ok, true, JSON.stringify(assigned));
   const nowLocal = await reviewUiAction({ action: "list", project: "_local" });
   assert.ok(nowLocal.items.some((item) => item.id === "legacy-1"), JSON.stringify(nowLocal.items));
-  const okAfterAssign = await reviewUiAction({ action: "approve", ids: ["legacy-1"], project: "_local" });
+  const okAfterAssign = await reviewUiAction({ action: "approve", ids: ["legacy-1"], project: "_local", entryProject: "_local" });
   assert.strictEqual(okAfterAssign.ok, true, JSON.stringify(okAfterAssign));
+  // 1.0.6: browse delete requires the project marker the list was loaded under
+  const loadedMemory = await browseMemory({ target: "memory", project: "_local" });
+  assert.strictEqual(loadedMemory.ok, true, JSON.stringify(loadedMemory));
+  if (loadedMemory.entries.length > 0) {
+    const deleteNoMarker = await browseMemory({ target: "memory", entry: loadedMemory.entries[0] });
+    assert.strictEqual(deleteNoMarker.ok, false, JSON.stringify(deleteNoMarker));
+    const deleteWrongMarker = await browseMemory({ target: "memory", entry: loadedMemory.entries[0], project: "deadbeef" });
+    assert.strictEqual(deleteWrongMarker.ok, false, JSON.stringify(deleteWrongMarker));
+  }
 
-  // 1.0.5 (审核意见 2): when the corrupt-line backup fails, rewriting keeps the original line
+  // 1.0.5 (审核意见 2): when the corrupt-line backup fails, rewriting keeps the ORIGINAL line text (not trimmed)
   const queueFile = path.join(memoryRoot, "SUGGESTIONS.jsonl");
-  fs2.writeFileSync(queueFile, "not-json-original\n");
+  const originalBadLine = "   not-json-original  ";
+  fs2.writeFileSync(queueFile, originalBadLine + "\n");
   const failingFiles = {
     ...Tools.Files,
     async write(p, content) {
@@ -317,7 +347,10 @@ const { memoryAction, browseMemory, todoAction, reviewAction, reviewUiAction, co
   } finally {
     Tools.Files = hostFiles;
   }
-  assert.ok(fs2.readFileSync(queueFile, "utf8").includes("not-json-original"), fs2.readFileSync(queueFile, "utf8"));
+  assert.ok(fs2.readFileSync(queueFile, "utf8").includes(originalBadLine), JSON.stringify(fs2.readFileSync(queueFile, "utf8")));
+  // 1.0.6: when the backup succeeds, the bad line is parked and removed from the queue file
+  await memoryAction({ action: "add", target: "key", content: "备份成功后清掉坏行" }, "chat-1");
+  assert.ok(!fs2.readFileSync(queueFile, "utf8").includes("not-json-original"), fs2.readFileSync(queueFile, "utf8"));
 
   // 1.0.5 (审核意见 4): detail copy states what data leaves the device and how to opt out
   // (checked via docs, not code)
@@ -344,6 +377,66 @@ const { memoryAction, browseMemory, todoAction, reviewAction, reviewUiAction, co
   Tools.Chat.getMessages = origGet;
   const keptFailed = settingsConfig.jobs.filter((j) => j.error === "FAILED_KEEP");
   assert.strictEqual(keptFailed.length, 3, JSON.stringify(settingsConfig.jobs.map((j) => j.error)));
+  settingsConfig.jobs = [];
+
+  // 1.0.6 (审核意见 3): summary retry handling
+  const { runSummaryJob, retrySummaryJobs } = require("../dist/runtime.js");
+  const origCall = Tools.Chat.call;
+  let callCount = 0;
+  Tools.Chat.call = async () => {
+    callCount += 1;
+    return { text: "- 进展：完成了测试" };
+  };
+  try {
+    // (a) summary is persisted together with turns; turns are NOT cleared before the job finishes
+    settingsConfig.jobs = [{ id: "s-1", chatId: "chat-1", timestamp: 5, turns: [{ kind: "user", content: "q" }, { kind: "assistant", content: "a" }], summary: null, error: null, createdAt: 5 }];
+    await runSummaryJob();
+    assert.strictEqual(callCount, 1);
+    assert.strictEqual(settingsConfig.jobs.length, 0, "job removed after both tracks written");
+
+    // (b) partial write with a later retry: marker prevents duplicate append even when date differs
+    settingsConfig.jobs = [{ id: "s-2", chatId: "chat-1", timestamp: 6, turns: [{ kind: "user", content: "q2" }, { kind: "assistant", content: "a2" }], summary: null, error: null, createdAt: 6 }];
+    // Simulate: first attempt failed after project written but before writtenTracks persisted.
+    const projEntriesBefore = (await memoryAction({ action: "list", target: "project" }, "chat-1")).total;
+    const memRoot = path.join(root, "memory_evolve");
+    const projPath = path.join(memRoot, "projects", "_local", "MEMORY.md");
+    const hadProject = fs2.existsSync(projPath);
+    // Write the project entry with the marker directly to emulate a crash before persist.
+    fs2.mkdirSync(path.join(memRoot, "projects", "_local"), { recursive: true });
+    const prev = hadProject ? fs2.readFileSync(projPath, "utf8") : "";
+    const stamped = "[2026-01-01 10:00] 进展：测试 [job:s-2]\n";
+    fs2.writeFileSync(projPath, prev + (prev.trim() === "" ? "" : "§\n") + stamped);
+    await runSummaryJob();
+    const afterRetry = (await memoryAction({ action: "list", target: "project" }, "chat-1")).entries;
+    const markerHits = afterRetry.filter((e) => e.includes("[job:s-2]"));
+    assert.strictEqual(markerHits.length, 1, JSON.stringify(markerHits));
+    const dailyAfter = (await memoryAction({ action: "list", target: "daily" }, "chat-1")).entries;
+    assert.strictEqual(dailyAfter.filter((e) => e.includes("[job:s-2]")).length, 1, JSON.stringify(dailyAfter));
+  } finally {
+    Tools.Chat.call = origCall;
+  }
+  // (c) job with no turns gives an explicit error instead of calling the model with empty input
+  settingsConfig.jobs = [{ id: "s-3", chatId: "chat-1", timestamp: 7, turns: [], summary: null, error: null, createdAt: 7 }];
+  const callsBefore = callCount;
+  await runSummaryJob();
+  assert.ok(settingsConfig.jobs[0].error && settingsConfig.jobs[0].error.includes("缺少原对话片段"), JSON.stringify(settingsConfig.jobs[0]));
+  assert.strictEqual(callCount, callsBefore, "model must not be called with empty turns");
+  // (d) retried jobs stay retained (not evictable) until they finish
+  await retrySummaryJobs();
+  assert.strictEqual(settingsConfig.jobs[0].retained, true, JSON.stringify(settingsConfig.jobs[0]));
+  // fill queue past limit: retained job survives
+  settingsConfig.jobs = [{ id: "s-4", chatId: "chat-1", timestamp: 8, turns: [{ kind: "user", content: "q" }], summary: null, error: "X", retained: true, createdAt: 8 }];
+  const origGet2 = Tools.Chat.getMessages;
+  Tools.Chat.getMessages = async (cid, opts) => ({
+    messages: Array.from({ length: 12 }, (_, i) => ({ sender: i % 2 ? "assistant" : "user", content: "m" + i, timestamp: 100 + i })),
+  });
+  const { enqueueSummary: enq2 } = require("../dist/runtime.js");
+  for (let i = 0; i < 50; i++) {
+    await enq2({ chatId: "chat-1", timestamp: 112, sender: "ai", content: "m11" });
+  }
+  Tools.Chat.getMessages = origGet2;
+  assert.ok(settingsConfig.jobs.some((j) => j.id === "s-4" && j.retained === true), "retained job must not be evicted");
+  settingsConfig.jobs = [];
   settingsConfig.jobs = [];
 
   console.log("RUNTIME CHECKS PASSED");

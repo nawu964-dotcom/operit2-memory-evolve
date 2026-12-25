@@ -1,4 +1,5 @@
 import type { ComposeDslContext, ComposeNode } from "../../types/compose-dsl";
+import type { ReviewUiArgs } from "./runtime.js";
 
 interface SettingsView {
   memoryEnabled: boolean;
@@ -67,10 +68,11 @@ export default function Settings(ctx: ComposeDslContext): ComposeNode {
       setTodo(next.todoEnabled);
       setAutoSummary(next.autoSummaryEnabled !== false);
       const project = projectOverride ?? next.project;
-      const queue = await ToolPkg.ipc.call<
-        { request: { action: string; project: string } },
-        { items?: SuggestionItem[] }
-      >(IPC_REVIEW_UI, { request: { action: "list", project } }, { targetRuntime: "main" });
+      const queue = await ToolPkg.ipc.call<ReviewUiArgs, { items?: SuggestionItem[] }>(
+        IPC_REVIEW_UI,
+        { action: "list", project },
+        { targetRuntime: "main" },
+      );
       setItems(queue.items ?? []);
       setError("");
     } catch (err) {
@@ -168,16 +170,17 @@ export default function Settings(ctx: ComposeDslContext): ComposeNode {
   }
 
   /** Confirms one queue entry by its stable id (the user clicked the button). */
-  async function decide(action: string, id: string): Promise<void> {
+  async function decide(action: string, id: string, itemProject: string): Promise<void> {
     if (busy) return;
     setBusy(true);
     setNotice("");
     try {
       const project = view !== null ? view.project : "";
-      const result = await ToolPkg.ipc.call<
-        { request: { action: string; ids: string[]; project: string } },
-        { message?: string }
-      >(IPC_REVIEW_UI, { request: { action, ids: [id], project } }, { targetRuntime: "main" });
+      const result = await ToolPkg.ipc.call<ReviewUiArgs, { message?: string }>(
+        IPC_REVIEW_UI,
+        { action, ids: [id], project, entryProject: itemProject },
+        { targetRuntime: "main" },
+      );
       setNotice(result.message ?? "已完成。");
       await load();
     } catch (err) {
@@ -188,16 +191,16 @@ export default function Settings(ctx: ComposeDslContext): ComposeNode {
   }
 
   /** Attributes an unassigned queue entry to the project the user picks. */
-  async function assign(id: string, target: string): Promise<void> {
+  async function assign(id: string, target: string, itemProject: string): Promise<void> {
     if (busy) return;
     setBusy(true);
     setNotice("");
     try {
       const project = view !== null ? view.project : "";
       const result = await ToolPkg.ipc.call<
-        { request: { action: string; ids: string[]; project: string; target: string } },
+        ReviewUiArgs,
         { message?: string }
-      >(IPC_REVIEW_UI, { request: { action: "assign", ids: [id], project, target } }, { targetRuntime: "main" });
+      >(IPC_REVIEW_UI, { action: "assign", ids: [id], project, entryProject: itemProject, target }, { targetRuntime: "main" });
       setNotice(result.message ?? "已归属。");
       await load();
     } catch (err) {
@@ -257,7 +260,7 @@ export default function Settings(ctx: ComposeDslContext): ComposeNode {
       UI.Text({ text: "记忆", style: "titleMedium", color: colors.onSurface }),
       toggleRow("注入记忆快照", "把用户档案、全局记忆、项目关键记忆写入系统提示", memory, setMemory),
       toggleRow("启用记忆审查", "每 N 轮提醒 AI 回顾并沉淀长期事实", review, setReview),
-      toggleRow("启用待办", "开启时允许 AI 使用 dtodo 工具，并在快照列出到期待办", todo, setTodo),
+      toggleRow("启用待办", "开启时允许 AI 使用 dtodo 工具，并在快照列出需要关注的待办", todo, setTodo),
       toggleRow("自动日志总结", "AI 回复后用模型自动追加一条项目日志与每日日志", autoSummary, setAutoSummary),
       UI.Divider({ color: colors.outlineVariant }),
       UI.Text({
@@ -340,15 +343,15 @@ export default function Settings(ctx: ComposeDslContext): ComposeNode {
       for (const item of items) {
         const unassigned = item.projectDir === UNASSIGNED;
         const buttons: ComposeNode[] = [
-          UI.OutlinedButton({ enabled: !busy && !unassigned, onClick: () => { void decide("approve", item.id); } }, UI.Text({ text: "采纳", inheritStyle: true })),
-          UI.OutlinedButton({ enabled: !busy && !unassigned, onClick: () => { void decide("archive", item.id); } }, UI.Text({ text: "归档", inheritStyle: true })),
-          UI.OutlinedButton({ enabled: !busy, onClick: () => { void decide("reject", item.id); } }, UI.Text({ text: "拒绝", inheritStyle: true })),
+          UI.OutlinedButton({ enabled: !busy && !unassigned, onClick: () => { void decide("approve", item.id, item.projectDir); } }, UI.Text({ text: "采纳", inheritStyle: true })),
+          UI.OutlinedButton({ enabled: !busy && !unassigned, onClick: () => { void decide("archive", item.id, item.projectDir); } }, UI.Text({ text: "归档", inheritStyle: true })),
+          UI.OutlinedButton({ enabled: !busy, onClick: () => { void decide("reject", item.id, item.projectDir); } }, UI.Text({ text: "拒绝", inheritStyle: true })),
         ];
         if (unassigned) {
           const others = view.projects.filter((dir) => dir !== UNASSIGNED);
           for (const dir of others) {
             buttons.push(
-              UI.OutlinedButton({ enabled: !busy, onClick: () => { void assign(item.id, dir); } },
+              UI.OutlinedButton({ enabled: !busy, onClick: () => { void assign(item.id, dir, item.projectDir); } },
                 UI.Text({ text: `归属到 ${dir}`, inheritStyle: true })),
             );
           }

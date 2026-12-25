@@ -256,8 +256,8 @@ async function memoryAction(args, chatId) {
                         ok: true,
                         target,
                         message: queued.duplicate
-                            ? `这条内容本项目已在待确认队列中（本项目 ${queued.count} 条）。`
-                            : `已进入待确认队列（本项目 ${queued.count} 条）。用户可在「记忆进化」页面确认后才写入 KEY 记忆。`,
+                            ? "这条内容已在待确认队列中，未重复入队。用户可在「记忆进化」页面确认后才写入 KEY 记忆。"
+                            : "已进入待确认队列。用户可在「记忆进化」页面确认后才写入 KEY 记忆。",
                     };
                 }
                 const result = await memory.add(target, String(args.content ?? ""), binding);
@@ -630,14 +630,18 @@ async function reviewUiAction(args) {
         }
         if (action === "assign") {
             // User explicitly attributes unassigned (origin-unknown) suggestions to
-            // a project they pick. Only entries currently in the unassigned bucket
-            // can be re-assigned, and only to a project that exists or the shared _local.
+            // a project they pick. Source must be the unassigned bucket (both the
+            // page project and the entry's stamped project), and the target must be
+            // a real project that exists or the shared _local.
+            if (project !== exports.UNASSIGNED || args.entryProject !== exports.UNASSIGNED) {
+                return { ok: false, message: "只有「未归属」分组里的条目才能执行归属操作。" };
+            }
             const ids = normalizeIds(args.ids);
             if (ids.length === 0)
                 return { ok: false, message: "请提供要归属的条目 id。" };
             const target = typeof args.target === "string" ? args.target : "";
             const knownTargets = await listProjectDirs();
-            if (target === "" || (!knownTargets.includes(target) && target !== store_js_1.PROJECT_ALL)) {
+            if (target === "" || target === exports.UNASSIGNED || (!knownTargets.includes(target) && target !== store_js_1.PROJECT_ALL)) {
                 return { ok: false, message: `无效的目标项目 "${target}"。` };
             }
             return await queue.update(async (all) => {
@@ -663,6 +667,13 @@ async function reviewUiAction(args) {
         if (action !== "approve" && action !== "archive" && action !== "reject") {
             return { ok: false, message: `未知 action "${action}"。` };
         }
+        // The entry must come from the project this page is showing, and the
+        // entry's own stamped project must match what the page loaded it as —
+        // a missing value is rejected rather than silently trusted.
+        const entryProject = typeof args.entryProject === "string" && args.entryProject !== "" ? args.entryProject : null;
+        if (entryProject === null) {
+            return { ok: false, message: "缺少条目所属项目标识，请刷新页面后重新操作。" };
+        }
         const ids = normalizeIds(args.ids);
         if (ids.length === 0)
             return { ok: false, message: "请提供要处理的条目 id（来自列表）。" };
@@ -670,8 +681,12 @@ async function reviewUiAction(args) {
             const kept = [];
             const report = [];
             for (const entry of all) {
-                const inRequested = ids.includes(entry.id) && inScope(entry, project);
-                if (!inRequested) {
+                if (!ids.includes(entry.id)) {
+                    kept.push(entry);
+                    continue;
+                }
+                if (!inScope(entry, project) || entryBucket(entry) !== entryProject) {
+                    report.push(`${entry.id} 所属项目与页面不一致，已跳过（请刷新页面重试）`);
                     kept.push(entry);
                     continue;
                 }
@@ -872,16 +887,40 @@ async function browseMemory(request) {
             target: String(request.target ?? ""),
         };
     }
-    if (typeof request.project === "string" && request.project !== "" && request.project !== shown) {
+    const target = String(request.target ?? "");
+    if (typeof request.entry === "string" && request.entry !== "") {
+        // Deletion always needs the project the entry was loaded under; a missing
+        // or mismatched marker is rejected instead of falling back to the current
+        // selection.
+        const from = typeof request.project === "string" && request.project !== "" ? request.project : null;
+        if (from === null) {
+            return {
+                ok: false,
+                message: "缺少条目加载时的项目标识，拒绝删除；请刷新页面后重试。",
+                entries: [],
+                total: 0,
+                target,
+            };
+        }
+        if (from !== shown) {
+            return {
+                ok: false,
+                message: `条目所属项目（${from}）与当前项目（${shown}）不一致，拒绝删除；请刷新页面后重试。`,
+                entries: [],
+                total: 0,
+                target,
+            };
+        }
+    }
+    else if (typeof request.project === "string" && request.project !== "" && request.project !== shown) {
         return {
             ok: false,
             message: `页面项目（${request.project}）与当前项目（${shown}）不一致，请刷新后重试。`,
             entries: [],
             total: 0,
-            target: String(request.target ?? ""),
+            target,
         };
     }
-    const target = String(request.target ?? "");
     if (!MEMORY_TARGETS.includes(target))
         return { ok: false, message: `无效的记忆轨 "${target}"。` };
     if (typeof request.entry === "string" && request.entry !== "") {
@@ -942,15 +981,15 @@ async function enqueueSummary(request) {
         return;
     const next = [...(config.jobs ?? []), { id, chatId: request.chatId, timestamp: request.timestamp, turns: bounded, summary: null, error: null, createdAt: Date.now() }];
     // Bounded queue: the 60s clock handles one job per tick. Only evict the
-    // oldest *pending* jobs — failed (retryable) jobs and the job currently
-    // being processed are never dropped.
+    // oldest pending jobs — failed (retryable) jobs, retried jobs awaiting
+    // completion, and the job currently being processed are never dropped.
     const overflow = next.length - SUMMARY_QUEUE_LIMIT;
     if (overflow <= 0) {
         config.jobs = next;
     }
     else {
         const evictable = next
-            .filter((job) => job.error === null && job.id !== activeJobId)
+            .filter((job) => job.error === null && job.id !== activeJobId && job.retained !== true)
             .sort((a, b) => a.createdAt - b.createdAt);
         const drop = new Set(evictable.slice(0, overflow).map((job) => job.id));
         config.jobs = next.filter((job) => !drop.has(job.id));
@@ -962,7 +1001,19 @@ const SUMMARY_QUEUE_LIMIT = 40;
 let summaryRunning = false;
 /** Id of the job currently being processed; never evicted and failure-marked by id. */
 let activeJobId = null;
-/** Advances one queued summary job (called from the 60s host interval). */
+/** Stable per-job marker written into the log entry, so a retry can detect an already-written track. */
+function jobMarker(jobId) {
+    return `[job:${jobId}]`;
+}
+/**
+ * Advances one queued summary job (called from the 60s host interval).
+ *
+ * Order matters: the summary text is persisted but the original turns stay
+ * until the whole job finishes, so a crash or restart between steps never
+ * loses the dialog being summarized. Each log entry carries the job's stable
+ * marker, so a retry after a partial write detects the already-written track
+ * and never appends a duplicate even when the date stamp differs.
+ */
 async function runSummaryJob() {
     if (summaryRunning)
         return;
@@ -979,8 +1030,12 @@ async function runSummaryJob() {
         activeJobId = job.id;
         const { memory } = stores();
         const binding = await bindingFor(job.chatId);
+        const marker = jobMarker(job.id);
         let summary = job.summary;
         if (summary === null) {
+            if (job.turns.length === 0) {
+                throw new Error("缺少原对话片段，无法生成总结；请在设置页直接删除该任务或重新触发一次回复。");
+            }
             const result = await Tools.Chat.call({
                 functionType: "MEMORY",
                 recordTokenUsage: true,
@@ -996,51 +1051,71 @@ async function runSummaryJob() {
             if (result.text.trim() === "")
                 throw new Error("记忆总结模型返回了空结果");
             summary = result.text.trim();
-            config.jobs = (config.jobs ?? []).map((item) => item.id === job.id ? { ...item, summary, turns: [] } : item);
+            // Persist the summary but KEEP the original turns until the job is fully
+            // done, so a restart during validation/writing still has the text.
+            config.jobs = (config.jobs ?? []).map((item) => item.id === job.id ? { ...item, summary } : item);
             await PluginConfig.flush(config);
         }
-        // Check both write results: a failed track keeps the job (for retry) and
-        // the succeeded track is remembered so a retry does not append twice.
+        // Each track is keyed by the job's stable marker: an entry carrying the
+        // marker is already written for this job, regardless of its date stamp.
         const written = new Set(job.writtenTracks ?? []);
+        const entryText = `${summary.trim()}
+${marker}`;
         const persist = async () => {
             config.jobs = (config.jobs ?? []).map((item) => item.id === job.id ? { ...item, writtenTracks: [...written] } : item);
             await PluginConfig.flush(config);
         };
         let failure = null;
         let rejection = null;
+        const trackHasMarker = async (track) => {
+            const entries = await memory.entriesOf(track, binding);
+            return entries.some((entry) => entry.includes(marker));
+        };
         if (!written.has("project")) {
-            const result = await memory.add("project", summary, binding);
-            if (result.ok) {
+            if (await trackHasMarker("project")) {
                 written.add("project");
                 await persist();
             }
-            else if (result.contentRejected === true)
-                rejection = result.message;
-            else
-                failure = result.message;
+            else {
+                const result = await memory.add("project", entryText, binding);
+                if (result.ok) {
+                    written.add("project");
+                    await persist();
+                }
+                else if (result.contentRejected === true)
+                    rejection = result.message;
+                else
+                    failure = result.message;
+            }
         }
         if (failure === null && rejection === null && !written.has("daily")) {
-            const result = await memory.add("daily", summary, binding);
-            if (result.ok) {
+            if (await trackHasMarker("daily")) {
                 written.add("daily");
                 await persist();
             }
-            else if (result.contentRejected === true)
-                rejection = result.message;
-            else
-                failure = result.message;
+            else {
+                const result = await memory.add("daily", entryText, binding);
+                if (result.ok) {
+                    written.add("daily");
+                    await persist();
+                }
+                else if (result.contentRejected === true)
+                    rejection = result.message;
+                else
+                    failure = result.message;
+            }
         }
         if (rejection !== null) {
-            // The cached summary itself failed validation: drop it so the next
-            // attempt regenerates a valid summary from the original turns instead
-            // of retrying the same rejected text forever.
-            config.jobs = (config.jobs ?? []).map((item) => item.id === job.id ? { ...item, summary: null, turns: job.turns, writtenTracks: [...written] } : item);
+            // The cached summary itself failed validation: drop only the cached
+            // summary (turns were kept), so the retry regenerates a valid summary.
+            config.jobs = (config.jobs ?? []).map((item) => item.id === job.id ? { ...item, summary: null, writtenTracks: [...written] } : item);
             await PluginConfig.flush(config);
             throw new Error(`总结内容未通过校验，已丢弃缓存，下次重试会重新生成：${rejection}`);
         }
         if (failure !== null) {
             throw new Error(`写入日志失败：${failure}`);
         }
+        // Fully done: drop the job (and with it the kept turns).
         config.jobs = (config.jobs ?? []).filter((item) => item.id !== job.id);
         await PluginConfig.flush(config);
     }
@@ -1061,8 +1136,9 @@ async function runSummaryJob() {
 }
 /**
  * Clears the failure flag on queued summary jobs (UI retry button). Jobs that
- * failed on content validation lost their cached summary, so retrying them
- * regenerates a summary; other failed jobs resume from their saved progress.
+ * failed on content validation lost only their cached summary, so retrying
+ * them regenerates from the kept original turns; retried jobs stay marked
+ * `retained` (not evictable) until they complete or fail again.
  */
 async function retrySummaryJobs() {
     const config = await settings();
@@ -1071,8 +1147,8 @@ async function retrySummaryJobs() {
             return job;
         const contentRejected = job.error.includes("总结内容未通过校验");
         return contentRejected
-            ? { ...job, error: null, summary: null, turns: job.turns, writtenTracks: job.writtenTracks }
-            : { ...job, error: null };
+            ? { ...job, error: null, summary: null, retained: true }
+            : { ...job, error: null, retained: true };
     });
     await PluginConfig.flush(config);
     return readSettings();

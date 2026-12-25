@@ -604,12 +604,13 @@ export class SuggestionQueue {
     if (text === null) return [];
     const entries: Suggestion[] = [];
     const bad: string[] = [];
-    for (const raw of text.split("\n")) {
-      const line = raw.trim();
-      if (line === "") continue;
+    for (const line of text.split("\n")) {
+      const trimmed = line.trim();
+      if (trimmed === "") continue;
       try {
-        const parsed = JSON.parse(line) as Suggestion;
+        const parsed = JSON.parse(trimmed) as Suggestion;
         if (parsed === null || typeof parsed !== "object" || typeof parsed.id !== "string") {
+          // Keep the original line verbatim (no trim) so parking never alters it.
           bad.push(line);
           continue;
         }
@@ -626,7 +627,7 @@ export class SuggestionQueue {
   private async parkCorrupt(bad: string[]): Promise<boolean> {
     try {
       const previous = (await this.io.readText(this.corruptPath)) ?? "";
-      const known = new Set(previous.split("\n").map((line) => line.trim()).filter((line) => line !== ""));
+      const known = new Set(previous.split("\n").filter((line) => line.trim() !== ""));
       const fresh = bad.filter((line) => !known.has(line));
       if (fresh.length === 0) return true;
       await this.io.ensureDir(vfsDirname(this.corruptPath));
@@ -640,8 +641,8 @@ export class SuggestionQueue {
   /**
    * Writes the canonical entries. Unreadable lines already in the file are
    * parked to the side log first; if that backup fails they stay in the queue
-   * file verbatim, so rewriting the queue can never drop data that was not
-   * successfully backed up.
+   * file verbatim (original text, not trimmed), so rewriting the queue can
+   * never drop or alter data that was not successfully backed up.
    */
   async write(entries: Suggestion[]): Promise<void> {
     const dir = vfsDirname(this.path);
@@ -649,11 +650,10 @@ export class SuggestionQueue {
     const raw = (await this.io.readText(this.path)) ?? "";
     const leftover = raw
       .split("\n")
-      .map((line) => line.trim())
-      .filter((line) => line !== "")
+      .filter((line) => line.trim() !== "")
       .filter((line) => {
         try {
-          const parsed = JSON.parse(line) as Suggestion;
+          const parsed = JSON.parse(line.trim()) as Suggestion;
           return parsed === null || typeof parsed !== "object" || typeof parsed.id !== "string";
         } catch {
           return true;
@@ -665,7 +665,7 @@ export class SuggestionQueue {
     await this.io.writeText(this.path, lines.join("\n") + (lines.length > 0 ? "\n" : ""));
   }
 
-  async append(entry: Suggestion): Promise<{ count: number; duplicate: boolean }> {
+  async append(entry: Suggestion): Promise<{ duplicate: boolean }> {
     const dir = vfsDirname(this.path);
     return withLock(dir, async () => {
       const entries = await this.read();
@@ -676,8 +676,7 @@ export class SuggestionQueue {
         entries.push(entry);
         await this.write(entries);
       }
-      const project = entry.projectDir ?? "";
-      return { count: entries.filter((item) => (item.projectDir ?? "") === project).length, duplicate };
+      return { duplicate };
     });
   }
 
