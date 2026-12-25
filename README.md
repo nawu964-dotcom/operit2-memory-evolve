@@ -12,7 +12,7 @@
 
 ## 下载
 
-- **最新版 [v1.0.4](https://github.com/nawu964-dotcom/operit2-memory-evolve/releases/download/v1.0.4/com.operit.memory_evolve-1.0.4.toolpkg)** — `com.operit.memory_evolve-1.0.4.toolpkg`
+- **最新版 [v1.0.5](https://github.com/nawu964-dotcom/operit2-memory-evolve/releases/download/v1.0.5/com.operit.memory_evolve-1.0.5.toolpkg)** — `com.operit.memory_evolve-1.0.5.toolpkg`
 - 全部版本：[Releases](https://github.com/nawu964-dotcom/operit2-memory-evolve/releases)
 
 SHA256 与字节数写在对应 Release 说明里。
@@ -44,7 +44,7 @@ AI 的对话是一次性的：换个会话、隔一天，它就忘了你是谁�
 | --- | --- |
 | `memory` | 五轨记忆读写：`add / replace / remove / archive / list / expand / search` |
 | `dtodo` | 四轨待办：`list / add / done / update / remove` |
-| `memory_review` | 待确认队列：`list / approve / archive / reject / done` |
+| `memory_review` | 待确认队列：`list` / `done`（采纳 / 归档 / 拒绝仅限用户在设置页点击） |
 
 ## 数据位置
 
@@ -63,6 +63,16 @@ SUGGESTIONS.jsonl              待确认队列
 
 没有绑定工作区的会话共用 `projects/_local/`。
 
+## v1.0.5 更新内容
+
+### 修复（第二轮市场审核）
+
+1. **审查结果只由用户执行**：`memory_review` 工具只保留 `list` / `done`，工具侧任何参数都无法触发采纳 / 归档 / 拒绝；设置页走独立通道并携带页面显示的项目标识，后端核对后才处理；工具调用缺少会话 ID 时拒绝读取队列；入队回执只报当前项目条数。
+2. **队列项目可见可管**：设置页项目选择器包含有建议但尚无磁盘目录的项目与共享 `_local`；旧队列中来源不明的建议归入「未归属」分组，用户可在设置页确认归属或拒绝；坏行备份失败时不丢原行。
+3. **总结队列更稳**：40 条上限只淘汰待处理任务，不淘汰失败项与运行中任务；失败按任务 ID 记录；内容校验失败的任务会丢弃缓存，重试时重新生成。
+4. **市场详情与数据流一致**：详情明确说明本地存储与模型处理各涉及哪些数据，以及如何关闭自动总结与快照注入。
+5. **归档流程可恢复**：删除源文件失败时提示部分完成状态与重试方式，重跑收敛；README 修正 daily 轨不支持归档、空 filter 默认上限的说法。
+
 ## v1.0.4 更新内容
 
 ### 修复（1.0.1 ~ 1.0.4 自查 bug 与缺陷）
@@ -71,9 +81,9 @@ SUGGESTIONS.jsonl              待确认队列
 2. **手写待办保留**：没有 `[id: …]` 的手写待办不再被按 `null` id 去重合并；没有时间头的手写块原样保留。
 3. **待办列表不再吞错**：读取失败返回 `ok:false` 和具体原因，不再静默返回空列表；`dtodo update` 的 `important` / `urgent` 与 add 一致换算成四象限。
 4. **日期与过滤校验**：`dtodo list` 的 `status` / `quadrant` / `due` 过滤值、`memory list` / `search` 的 `since` / `until`、`limit` 都校验，写错返回错误；`until` 单独使用也算显式范围，不再被默认截断成 50 条。
-5. **替换保留日期**：`memory replace` 保留条目原有日期/时间戳，改写旧条目不会被盖上当天日期；`daily` 轨的 `replace` / `remove` / `archive` 会跨天查找历史文件。
+5. **替换保留日期**：`memory replace` 保留条目原有日期/时间戳，改写旧条目不会被盖上当天日期；`daily` 轨的 `replace` / `remove` 会跨天查找历史文件（归档仅支持 memory / user / key 三轨）。
 6. **待确认队列健壮性**：`SUGGESTIONS.jsonl` 中解析失败的行挪到 `SUGGESTIONS.corrupt.log`（去重，不重复追加），单行坏数据不再让整个队列不可用。
-7. **归档为单锁原子操作**：归档写入与源文件删除一起完成或一起失败；归档条目去重；手工改过的归档文件同样拒绝整文件重写。
+7. **归档可恢复**：单锁内先写归档再删源文件，删除失败时会提示部分完成状态与重试方式，重跑同一命令收敛不重复；归档条目去重；手工改过的归档文件同样拒绝整文件重写。
 8. **快照容错**：`composeSnapshot` 存储失败时静默返回空串，不影响系统提示组装。
 9. **工具输出收敛**：写入类操作不再把整条轨的条目回显（原实现每次写入把 100 KB 的项目日志整份返回），只返回条数。
 10. **搜索与展开**：`search` 的日期范围也作用于归档条目；`memory expand target=daily` 跨所有每日文件读取；`total` 改为按过滤条件命中的条数。
@@ -84,7 +94,7 @@ SUGGESTIONS.jsonl              待确认队列
 ### 修复（按市场审核意见）
 
 1. **记忆审查严格隔离**：待确认队列条目带来源项目（`projectDir` / `base` / `workspace`），设置页新增项目选择器；浏览、队列、统计与写回全部跟随所选项目，不再跨项目错写。
-2. **审查结果必须由用户确认**：`memory_review` 的 `approve` / `archive` / `reject` 在工具侧一律拒绝（设置页点击按钮才带确认标记），模型不能自行采纳队列条目。
+2. **审查结果只由用户在设置页执行**：`memory_review` 工具只保留 `list` / `done`；采纳 / 归档 / 拒绝只能由用户在「记忆进化」设置页点击按钮，模型工具无法触发。
 3. **稳定标识 + 串行化**：队列与记忆删除改用条目 id / 原文精确匹配，不再依赖列表序号；队列读改写与待办写入统一在同一把目录锁内完成。
 4. **待办校验统一**：`dtodo` 的 add 与 update 走同一套校验（空内容、提示注入措辞、单独成行的 `§` 都拒绝）；快照里的待办小节标明为用户输入数据。
 5. **每日待办按指定日期执行**：`done` / `update` / `remove` / `add` 均支持 `date`，日期必须是 `YYYY-MM-DD` 且文件限定在 `daily/` 内。
@@ -118,6 +128,8 @@ SUGGESTIONS.jsonl              待确认队列
 
 ## 构建与测试
 
+运行所需编译产物（`dist/`）已包含在包内。仓库的源码目录不含 `tsconfig.json`（打包时被排除），如需从源码重建，请把本机开发目录的 `tsconfig.json` 拷到 `plugins/packages/external/com.operit.memory_evolve/` 后再执行：
+
 ```bash
 cd plugins/packages/external/com.operit.memory_evolve
 tsc -p tsconfig.json          # 产物 → dist/
@@ -134,9 +146,9 @@ cd ../../../.. && python3 build_toolpkg.py   # 打包并校验文档版本一致
 
 | 位置 | 形式 |
 | --- | --- |
-| `manifest.json` → `version` | `1.0.4` |
-| git tag | `v1.0.4` |
-| Release 附件名 | `com.operit.memory_evolve-1.0.4.toolpkg` |
+| `manifest.json` → `version` | `1.0.5` |
+| git tag | `v1.0.5` |
+| Release 附件名 | `com.operit.memory_evolve-1.0.5.toolpkg` |
 
 自查：
 
@@ -150,7 +162,7 @@ ls artifacts/*.toolpkg
 
 | 插件 | ID | 版本 | 说明 |
 | --- | --- | --- | --- |
-| [记忆进化](plugins/packages/external/com.operit.memory_evolve/README.md) | `com.operit.memory_evolve` | 1.0.4 | 五轨长期记忆、四轨待办与记忆审查队列 |
+| [记忆进化](plugins/packages/external/com.operit.memory_evolve/README.md) | `com.operit.memory_evolve` | 1.0.5 | 五轨长期记忆、四轨待办与记忆审查队列 |
 
 ## 反馈
 

@@ -1,4 +1,4 @@
-# 记忆进化（Memory Evolve）v1.0.4
+# 记忆进化（Memory Evolve）v1.0.5
 
 移植自 [dsh-memory-evolve](https://github.com/csyangwen/dsh-memory-evolve) 的一期功能，运行在 Operit2 的 ToolPkg 公共接口之上（API 2.0.1）。
 
@@ -10,7 +10,7 @@
 - **系统提示快照注入**：`user` / `memory` / `key` 通过 `registerSystemPromptComposeHook` 注入；还会列出“需要关注的待办”（逾期 / 今日到期 / 当前项目未完成），`project` 与 `daily` 不注入（避免每轮破坏提示缓存），由 AI 用 `memory` 工具按需查询。
 - **待办（dtodo）**：四轨 `life` / `work` / `project` / `daily`，支持四象限、截止日期、状态与分类；默认列表只给需要关注的条目。
 - **自动日志总结**：AI 回复落盘后入队，60 秒宿主时钟用 `Tools.Chat.call({functionType:"MEMORY"})` 生成一句进展，追加到项目日志与每日日志；队列持久化，失败可在设置页重试。
-- **记忆审查队列**：AI 写入 `key` 轨时先进入 `SUGGESTIONS.jsonl` 待确认队列，用户在设置页采纳 / 归档 / 拒绝；`memory_review` 工具提供同样操作，并可把某会话的审查计数归零。
+- **记忆审查队列**：AI 写入 `key` 轨时先进入 `SUGGESTIONS.jsonl` 待确认队列，**只有用户**在设置页点击采纳 / 归档 / 拒绝才生效；`memory_review` 工具只能查看本会话项目的队列（list）或把本会话审查计数归零（done）。
 - **简易设置页**：开关（快照注入 / 记忆审查 / 待办 / 自动日志总结，含日志总结队列与重试）、各轨条目数、记忆内容浏览与逐条删除（五轨 + 三份归档）、待确认队列浏览与操作。
 
 ## 工具
@@ -19,7 +19,7 @@
 | --- | --- |
 | `memory` | 五轨记忆读写：`add / replace / remove / archive / list / expand` |
 | `dtodo` | 四轨待办：`list / add / done / update / remove` |
-| `memory_review` | 待确认队列：`list / approve / archive / reject / done` |
+| `memory_review` | 待确认队列：`list` / `done`（采纳 / 归档 / 拒绝仅限设置页由用户点击） |
 
 ## 数据位置
 
@@ -49,7 +49,7 @@ SUGGESTIONS.jsonl             待确认队列
 
 - 待办列表读取失败不再被静默吞成空列表：`dtodo list` 返回 `ok:false` 和具体原因。
 - `memory replace` 保留条目原有的日期/时间戳（以及 `[git …]` 标记），改写旧条目不会被重新盖成当天。
-- `daily` 轨的 `replace` / `remove` / `archive` 会跨天查找目标条目，能改到历史日期文件，而不只是今天。
+- `daily` 轨的 `replace` / `remove` 会跨天查找目标条目，能改到历史日期文件，而不只是今天（归档仅支持 memory / user / key 三轨，daily 不支持归档）。
 - `dtodo update` 的 `important` / `urgent` 与 `add` 一样换算成四象限，不再被丢弃。
 - `dtodo list` 校验 `status` / `quadrant` / `due` 过滤值，拼错返回错误；`target=all` 传 `date` 也按“只适用于 daily”报错。
 - `SUGGESTIONS.corrupt.log` 不再在每次读取队列时重复追加同样的坏行。
@@ -63,7 +63,7 @@ SUGGESTIONS.jsonl             待确认队列
 - `search` 的 `since` / `until` 也作用于归档条目（按条目的 `[YYYY-MM-DD]` 前缀比较）。
 - `composeSnapshot` 存储失败时静默返回空串；`onMemorySnapshot` 再加一层兜底，快照出错不影响系统提示组装。
 - `dtodo list target=daily` 默认只读当天的提示文案改成「每日日志默认只读今天；查历史日期请加 since/until」。
-- `memory archive` 改为单锁原子操作（归档写入与源文件删除一起完成或一起失败），归档条目去重。
+- `memory archive` 改为单锁内先写归档再删源文件的可重试流程：两次文件写入无法真正原子，若删除源文件失败会提示「归档已写入、删除失败，请重试」，重跑同一命令会检测到归档中已有该条并只删除源文件，结果收敛；归档条目去重。
 - 清理无引用的导出与未注册的 IPC 名称（`isWithin`、`stripEntrySummary`、`resolveQuadrant`、`IPC.stats`）。
 - 版本号改为 1.0.3。
 
@@ -74,10 +74,22 @@ SUGGESTIONS.jsonl             待确认队列
 - `limit` 必须是正整数，`limit="abc"` / `limit=0` 直接报错，不再被当成“不限量”。
 - `memory expand target=daily` 会跨所有每日文件读取（原来只读今天，永远返回 0 条）。
 - 写入类操作（add / replace / remove / archive）不再把整条轨的条目回显到工具结果里：原实现每次写入都把 100 KB 的项目日志整份返回，改成只返回条数。
-- `empty filter` 不再关闭日志轨的默认 50 条上限（只有非空 filter 才算显式查询）。
+- 空的 `filter` 不再算作显式查询（只有非空 filter 才取消日志轨默认 50 条上限）。
 - 日志总结队列上限 40 条，超出丢弃最旧的待处理项（原来无上限，每轮 AI 回复都入队，60 秒才消化一条）。
 - 版本号改为 1.0.4。
 
+
+## 1.0.5 修复（第二轮市场审核）
+
+- **审查结果只由用户在设置页执行**：`memory_review` 工具通道只保留 `list` / `done`，工具侧传入任何参数都无法触发采纳 / 归档 / 拒绝（工具侧不再接受任何确认字段）；设置页走独立的 `memory_evolve.reviewUi` 通道，并携带页面显示时的项目标识，后端核对后才处理。
+- **工具调用缺少会话 ID 时拒绝读取队列**：`memory_review list` 无会话 ID 直接报错，不再退回设置页选中的项目。
+- **入队回执只报当前项目条数**，不再返回整个空间的建议总数。
+- **有建议但尚无磁盘目录的项目也能在设置页选到**：项目选择器 = 磁盘目录 + 共享 `_local` + 队列中出现的项目；旧队列中没有来源项目的条目归入「未归属」分组（不再默认归到 `_local`），用户可在设置页点「归属到 项目」或直接拒绝。
+- **坏行备份失败时不丢原行**：`SUGGESTIONS.jsonl` 重写前先把无法解析的行写进 `SUGGESTIONS.corrupt.log`，备份失败则原样保留在队列文件中。
+- **总结队列上限只淘汰待处理任务**：40 条上限不再淘汰失败项与正在处理的任务；失败按任务 ID 记录，不会标到别的待处理任务上；内容校验失败的任务会丢弃缓存的总结，设置页重试时重新生成有效总结。
+- **归档流程可恢复**：单锁内先写归档再删源文件，删除失败时明确提示部分完成状态与重试方式；重跑同一命令收敛（不重复归档）。
+- 设置页删除请求也携带页面项目标识，后端核对不一致会拒绝。
+- 版本号改为 1.0.5。
 
 ## 本版本未包含（原插件其余部分）
 

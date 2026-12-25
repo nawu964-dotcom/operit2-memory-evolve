@@ -1,8 +1,9 @@
 "use strict";
 Object.defineProperty(exports, "__esModule", { value: true });
 exports.default = Settings;
+const UNASSIGNED = "__unassigned__";
 const IPC_SETTINGS = "memory_evolve.settings";
-const IPC_REVIEW = "memory_evolve.review";
+const IPC_REVIEW_UI = "memory_evolve.reviewUi";
 const IPC_BROWSE = "memory_evolve.browse";
 const TRACKS = [
     { key: "memory", label: "全局记忆" },
@@ -27,7 +28,7 @@ function Settings(ctx) {
     const [notice, setNotice] = ctx.useState("notice", "");
     const [error, setError] = ctx.useState("error", "");
     const [busy, setBusy] = ctx.useState("busy", false);
-    async function load() {
+    async function load(projectOverride) {
         try {
             const next = await ToolPkg.ipc.call(IPC_SETTINGS, { action: "read" }, { targetRuntime: "main" });
             setView(next);
@@ -35,7 +36,8 @@ function Settings(ctx) {
             setReview(next.reviewEnabled);
             setTodo(next.todoEnabled);
             setAutoSummary(next.autoSummaryEnabled !== false);
-            const queue = await ToolPkg.ipc.call(IPC_REVIEW, { request: { action: "list" } }, { targetRuntime: "main" });
+            const project = projectOverride ?? next.project;
+            const queue = await ToolPkg.ipc.call(IPC_REVIEW_UI, { request: { action: "list", project } }, { targetRuntime: "main" });
             setItems(queue.items ?? []);
             setError("");
         }
@@ -110,7 +112,8 @@ function Settings(ctx) {
             return;
         setBusy(true);
         try {
-            const result = await ToolPkg.ipc.call(IPC_BROWSE, { target, archived: isArchived, entry }, { targetRuntime: "main" });
+            const project = view !== null ? view.project : "";
+            const result = await ToolPkg.ipc.call(IPC_BROWSE, { target, archived: isArchived, entry, project }, { targetRuntime: "main" });
             setTrack(target);
             setArchived(isArchived);
             setTrackEntries(result.entries ?? []);
@@ -131,8 +134,28 @@ function Settings(ctx) {
         setBusy(true);
         setNotice("");
         try {
-            const result = await ToolPkg.ipc.call(IPC_REVIEW, { request: { action, ids: [id], userConfirmed: true } }, { targetRuntime: "main" });
+            const project = view !== null ? view.project : "";
+            const result = await ToolPkg.ipc.call(IPC_REVIEW_UI, { request: { action, ids: [id], project } }, { targetRuntime: "main" });
             setNotice(result.message ?? "已完成。");
+            await load();
+        }
+        catch (err) {
+            setError(err instanceof Error ? err.message : String(err));
+        }
+        finally {
+            setBusy(false);
+        }
+    }
+    /** Attributes an unassigned queue entry to the project the user picks. */
+    async function assign(id, target) {
+        if (busy)
+            return;
+        setBusy(true);
+        setNotice("");
+        try {
+            const project = view !== null ? view.project : "";
+            const result = await ToolPkg.ipc.call(IPC_REVIEW_UI, { request: { action: "assign", ids: [id], project, target } }, { targetRuntime: "main" });
+            setNotice(result.message ?? "已归属。");
             await load();
         }
         catch (err) {
@@ -171,7 +194,8 @@ function Settings(ctx) {
     if (view !== null) {
         const projectChips = [];
         for (const dir of view.projects.length > 0 ? view.projects : [view.project]) {
-            projectChips.push(UI.OutlinedButton({ enabled: !busy && dir !== view.project, onClick: () => { void selectProject(dir); } }, UI.Text({ text: dir === view.project ? `✓ ${dir}` : dir, inheritStyle: true })));
+            const label = dir === UNASSIGNED ? "未归属（来源项目不明的建议）" : dir;
+            projectChips.push(UI.OutlinedButton({ enabled: !busy && dir !== view.project, onClick: () => { void selectProject(dir); } }, UI.Text({ text: dir === view.project ? `✓ ${label}` : label, inheritStyle: true })));
         }
         const settingsChildren = [
             UI.Text({ text: "记忆", style: "titleMedium", color: colors.onSurface }),
@@ -247,14 +271,26 @@ function Settings(ctx) {
         }
         else {
             for (const item of items) {
+                const unassigned = item.projectDir === UNASSIGNED;
+                const buttons = [
+                    UI.OutlinedButton({ enabled: !busy && !unassigned, onClick: () => { void decide("approve", item.id); } }, UI.Text({ text: "采纳", inheritStyle: true })),
+                    UI.OutlinedButton({ enabled: !busy && !unassigned, onClick: () => { void decide("archive", item.id); } }, UI.Text({ text: "归档", inheritStyle: true })),
+                    UI.OutlinedButton({ enabled: !busy, onClick: () => { void decide("reject", item.id); } }, UI.Text({ text: "拒绝", inheritStyle: true })),
+                ];
+                if (unassigned) {
+                    const others = view.projects.filter((dir) => dir !== UNASSIGNED);
+                    for (const dir of others) {
+                        buttons.push(UI.OutlinedButton({ enabled: !busy, onClick: () => { void assign(item.id, dir); } }, UI.Text({ text: `归属到 ${dir}`, inheritStyle: true })));
+                    }
+                }
                 queueChildren.push(UI.Column({ fillMaxWidth: true, spacing: 4, modifier: M.padding(0, 8, 0, 0) }, [
-                    UI.Text({ text: `[${item.target}] ${item.reason}`, style: "labelMedium", color: colors.onSurfaceVariant }),
+                    UI.Text({
+                        text: `[${item.target}] ${item.reason}${unassigned ? " · 来源项目不明，请先确认归属" : ""}`,
+                        style: "labelMedium",
+                        color: colors.onSurfaceVariant,
+                    }),
                     UI.Text({ text: item.content, style: "bodyMedium", color: colors.onSurface }),
-                    UI.FlowRow({ fillMaxWidth: true, spacing: 8, runSpacing: 4 }, [
-                        UI.OutlinedButton({ enabled: !busy, onClick: () => { void decide("approve", item.id); } }, UI.Text({ text: "采纳", inheritStyle: true })),
-                        UI.OutlinedButton({ enabled: !busy, onClick: () => { void decide("archive", item.id); } }, UI.Text({ text: "归档", inheritStyle: true })),
-                        UI.OutlinedButton({ enabled: !busy, onClick: () => { void decide("reject", item.id); } }, UI.Text({ text: "拒绝", inheritStyle: true })),
-                    ]),
+                    UI.FlowRow({ fillMaxWidth: true, spacing: 8, runSpacing: 4 }, buttons),
                 ]));
             }
         }

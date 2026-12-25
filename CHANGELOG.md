@@ -2,6 +2,17 @@
 
 版本号与 `plugins/packages/external/com.operit.memory_evolve/manifest.json` 的 `version` 保持一致。
 
+## 1.0.5 — 2026-12-25
+
+### 修复（第二轮市场审核意见）
+
+- 记忆审查只由用户在设置页执行：`memory_review` 工具只保留 `list` / `done`，移除了 `userConfirmed` 字段；设置页走独立通道 `memory_evolve.reviewUi` 并携带页面项目标识，后端核对；工具无会话 ID 时拒绝读队列；入队回执只报本项目条数。
+- 设置页项目选择器包含「有建议但尚无目录」的项目、共享 `_local` 与「未归属」分组；来源不明的旧建议不再默认归 `_local`，可由用户确认归属或拒绝；坏行备份失败时保留原行。
+- 总结队列 40 条上限只淘汰待处理任务，失败/运行中任务保留；失败按任务 ID 记录；内容校验失败的任务丢弃缓存，重试时重新生成。
+- 归档流程可恢复：先写归档再删源文件，删除失败时明确提示部分完成与重试方式；重跑收敛不重复。
+- README 修正 daily 轨不支持归档、空 filter 默认上限的表述。
+- 市场详情补充数据流说明（本地存储 / 模型处理 / 关闭自动总结与快照注入）。
+
 ## 1.0.4 — 2026-12-25
 
 ### 修复（自查 bug：1.0.2 ~ 1.0.4 续）
@@ -25,7 +36,7 @@
 - `search` 的日期范围也作用于归档条目。
 - `composeSnapshot` 存储失败时静默返回空串；`onMemorySnapshot` 加兜底，快照出错不影响系统提示组装。
 - `dtodo list target=daily` 默认只读当天的提示文案更正。
-- `memory archive` 改为单锁原子操作（归档写入与源删除同成同败），归档条目去重。
+- `memory archive` 改为单锁内先写归档再删源文件的可重试流程：删除源文件失败会提示部分完成与重试方式，重跑收敛不重复；归档条目去重。
 - 清理无引用导出与未注册 IPC（`isWithin`、`stripEntrySummary`、`resolveQuadrant`、`IPC.stats`）。
 
 ## 1.0.2 — 2026-12-25
@@ -34,7 +45,7 @@
 
 - 待办列表读取失败不再静默吞成空列表，返回 `ok:false` 与原因。
 - `memory replace` 保留条目原有日期/时间戳，不再把旧条目改成当天。
-- `daily` 轨的 `replace` / `remove` / `archive` 跨天查找历史文件。
+- `daily` 轨的 `replace` / `remove` 跨天查找历史文件（归档仅支持 memory / user / key 三轨）。
 - `dtodo update` 的 `important` / `urgent` 与 `add` 一致换算四象限。
 - `dtodo list` 校验 `status` / `quadrant` / `due` 过滤值；`target=all` 传 `date` 报错。
 - `SUGGESTIONS.corrupt.log` 不再重复追加同样的坏行。

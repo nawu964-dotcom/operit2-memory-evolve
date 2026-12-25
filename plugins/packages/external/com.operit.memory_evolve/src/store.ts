@@ -245,7 +245,7 @@ export class MemoryStore {
     const loc = this.locate(target, binding);
     const raw = String(content ?? "").trim();
     const problem = entryContentProblem(raw);
-    if (problem !== null) return { ok: false, target, message: problem };
+    if (problem !== null) return { ok: false, target, message: problem, contentRejected: true };
     const stamped = this.stampEntry(target, raw, binding);
     return withLock(loc.dir, async () => {
       const raw = await this.io.readText(vfsJoin(loc.dir, loc.file));
@@ -288,8 +288,12 @@ export class MemoryStore {
 
   /**
    * Moves the single entry containing `match` into the archive file named by
-   * `archivePath`, under one directory lock so a failure can never leave the
-   * entry archived-but-not-removed (or removed-but-not-archived).
+   * `archivePath`, under one directory lock. Two file writes cannot be truly
+   * atomic on this VFS, so the order is chosen to stay recoverable: the entry
+   * is appended to the archive first, then removed from the source. If the
+   * second write fails the entry exists in both places; re-running the same
+   * archive command detects it in the archive, skips the duplicate append and
+   * only removes the source entry — so retry always converges.
    */
   async moveToArchive(target: MemoryTarget, match: string, binding: Binding, archivePath: string): Promise<StoreResult> {
     const loc = this.locate(target, binding);
@@ -313,7 +317,18 @@ export class MemoryStore {
         await this.io.writeText(archivePath, serializeEntries(archived));
       }
       const next = found.entries.filter((entry) => entry !== found.match);
-      await this.write(loc.dir, loc.file, next);
+      try {
+        await this.write(loc.dir, loc.file, next);
+      } catch (error) {
+        return {
+          ok: false,
+          target,
+          message:
+            `归档已写入，但源文件 ${loc.file} 删除失败：${error instanceof Error ? error.message : String(error)}。` +
+            "当前条目同时存在于记忆轨与归档中；请重新执行同一条 archive 命令重试（不会重复归档），或手工从源文件删除该条目。",
+          duplicate: already ? true : undefined,
+        };
+      }
       return {
         ok: true,
         target,
@@ -494,6 +509,8 @@ export interface StoreResult {
   chars?: number;
   duplicate?: boolean;
   removed?: string;
+  /** True when the content itself was rejected by validation (not an I/O failure). */
+  contentRejected?: boolean;
 }
 
 function charsOf(entries: string[]): number {
@@ -601,40 +618,66 @@ export class SuggestionQueue {
         bad.push(line);
       }
     }
-    if (bad.length > 0) {
-      // One unreadable line must never brick the whole queue: park it aside,
-      // once (re-reading the queue must not append the same lines again).
-      try {
-        const previous = (await this.io.readText(this.corruptPath)) ?? "";
-        const known = new Set(previous.split("\n").map((line) => line.trim()).filter((line) => line !== ""));
-        const fresh = bad.filter((line) => !known.has(line));
-        if (fresh.length > 0) {
-          await this.io.ensureDir(vfsDirname(this.corruptPath));
-          await this.io.writeText(this.corruptPath, previous + fresh.join("\n") + "\n");
-        }
-      } catch {
-        // Parking is best effort; the valid entries still load.
-      }
-    }
+    if (bad.length > 0) await this.parkCorrupt(bad);
     return entries;
   }
 
+  /** Copies unreadable lines into the side log; returns true when the copy succeeded. */
+  private async parkCorrupt(bad: string[]): Promise<boolean> {
+    try {
+      const previous = (await this.io.readText(this.corruptPath)) ?? "";
+      const known = new Set(previous.split("\n").map((line) => line.trim()).filter((line) => line !== ""));
+      const fresh = bad.filter((line) => !known.has(line));
+      if (fresh.length === 0) return true;
+      await this.io.ensureDir(vfsDirname(this.corruptPath));
+      await this.io.writeText(this.corruptPath, previous + fresh.join("\n") + "\n");
+      return true;
+    } catch {
+      return false;
+    }
+  }
+
+  /**
+   * Writes the canonical entries. Unreadable lines already in the file are
+   * parked to the side log first; if that backup fails they stay in the queue
+   * file verbatim, so rewriting the queue can never drop data that was not
+   * successfully backed up.
+   */
   async write(entries: Suggestion[]): Promise<void> {
     const dir = vfsDirname(this.path);
     await this.io.ensureDir(dir);
-    await this.io.writeText(
-      this.path,
-      entries.map((entry) => JSON.stringify(entry)).join("\n") + (entries.length > 0 ? "\n" : ""),
-    );
+    const raw = (await this.io.readText(this.path)) ?? "";
+    const leftover = raw
+      .split("\n")
+      .map((line) => line.trim())
+      .filter((line) => line !== "")
+      .filter((line) => {
+        try {
+          const parsed = JSON.parse(line) as Suggestion;
+          return parsed === null || typeof parsed !== "object" || typeof parsed.id !== "string";
+        } catch {
+          return true;
+        }
+      });
+    let keep = leftover;
+    if (leftover.length > 0 && (await this.parkCorrupt(leftover))) keep = [];
+    const lines = [...entries.map((entry) => JSON.stringify(entry)), ...keep];
+    await this.io.writeText(this.path, lines.join("\n") + (lines.length > 0 ? "\n" : ""));
   }
 
-  async append(entry: Suggestion): Promise<number> {
+  async append(entry: Suggestion): Promise<{ count: number; duplicate: boolean }> {
     const dir = vfsDirname(this.path);
     return withLock(dir, async () => {
       const entries = await this.read();
-      entries.push(entry);
-      await this.write(entries);
-      return entries.length;
+      const duplicate = entries.some(
+        (item) => item.target === entry.target && item.content === entry.content && (item.projectDir ?? "") === (entry.projectDir ?? ""),
+      );
+      if (!duplicate) {
+        entries.push(entry);
+        await this.write(entries);
+      }
+      const project = entry.projectDir ?? "";
+      return { count: entries.filter((item) => (item.projectDir ?? "") === project).length, duplicate };
     });
   }
 

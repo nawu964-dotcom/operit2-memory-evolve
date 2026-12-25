@@ -15,7 +15,7 @@ SRC = os.path.join(ROOT, "plugins", "packages", "external", "com.operit.memory_e
 OUT_DIR = os.path.join(ROOT, "artifacts")
 
 SKIP_DIRS = {"tools", "node_modules", "__pycache__", ".git", "dist-test", "node_modules"}
-SKIP_FILES = {"tsconfig.json"}
+SKIP_FILES = set()
 SKIP_EXT = {".pyc", ".ts.map"}
 
 
@@ -109,6 +109,14 @@ def main():
     for sub in manifest.get("subpackages", []):
         if sub.get("entry") not in names:
             sys.exit("子包入口文件缺失: %s" % sub.get("entry"))
+    for rel in ("README.md", "plugins/packages/external/com.operit.memory_evolve/README.md"):
+        path = os.path.join(ROOT, rel)
+        if os.path.exists(path):
+            with open(path, encoding="utf-8") as handle:
+                text = handle.read()
+            for bad in ("list / approve / archive / reject / done", "userConfirmed"):
+                if bad in text:
+                    sys.exit("文档仍含已移除的审查操作说明: %s (%s)" % (bad, rel))
     if any(name.startswith("dist-test/") or "/dist-test/" in name for name in names):
         sys.exit("编译测试产物 dist-test 不允许进包")
 

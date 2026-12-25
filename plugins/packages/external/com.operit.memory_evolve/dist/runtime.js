@@ -1,6 +1,6 @@
 "use strict";
 Object.defineProperty(exports, "__esModule", { value: true });
-exports.vfsJoin = exports.vfsDirname = exports.hostIO = exports.IPC = void 0;
+exports.vfsJoin = exports.vfsDirname = exports.hostIO = exports.UNASSIGNED = exports.IPC = void 0;
 exports.settings = settings;
 exports.dataRoot = dataRoot;
 exports.bindingFor = bindingFor;
@@ -9,6 +9,7 @@ exports.uiBinding = uiBinding;
 exports.memoryAction = memoryAction;
 exports.todoAction = todoAction;
 exports.reviewAction = reviewAction;
+exports.reviewUiAction = reviewUiAction;
 exports.recordBinding = recordBinding;
 exports.noteUserTurn = noteUserTurn;
 exports.composeSnapshot = composeSnapshot;
@@ -37,7 +38,10 @@ const snapshot_js_1 = require("./snapshot.js");
 exports.IPC = {
     memory: "memory_evolve.memory",
     todo: "memory_evolve.todo",
+    /** Tool-facing review channel: list / done only. */
     review: "memory_evolve.review",
+    /** Settings-page review channel: the only place approve / archive / reject run. */
+    reviewUi: "memory_evolve.reviewUi",
     settings: "memory_evolve.settings",
     snapshot: "memory_evolve.snapshot",
     binding: "memory_evolve.binding",
@@ -45,6 +49,8 @@ exports.IPC = {
     summary: "memory_evolve.summary",
     browse: "memory_evolve.browse",
 };
+/** Queue bucket for suggestions whose project origin is unknown (never auto-assigned to _local). */
+exports.UNASSIGNED = "__unassigned__";
 const settingsDefaults = (localBase) => ({
     memoryEnabled: true,
     reviewEnabled: true,
@@ -125,6 +131,11 @@ function projectDirOf(binding) {
 async function uiBinding() {
     const config = await settings();
     const dir = config.uiProject !== undefined && config.uiProject !== "" ? config.uiProject : store_js_1.PROJECT_ALL;
+    if (dir === exports.UNASSIGNED) {
+        // The unassigned bucket is not a real memory project: browsing it must not
+        // read or write any project's KEY/project files.
+        return { base: config.localBase, workspace: false, projectDir: exports.UNASSIGNED };
+    }
     return { base: dir === store_js_1.PROJECT_ALL ? config.localBase : dir, workspace: dir !== store_js_1.PROJECT_ALL, projectDir: dir };
 }
 const MEMORY_TARGETS = ["memory", "user", "key", "project", "daily"];
@@ -170,7 +181,10 @@ async function memoryAction(args, chatId) {
                 }
                 const isLog = target === "project" || target === "daily";
                 const rangeGiven = args.since !== undefined || args.until !== undefined;
-                const explicit = args.limit !== undefined || args.recent !== undefined || rangeGiven || args.filter !== undefined;
+                // Only a non-empty filter counts as narrowing the query: `filter: ""`
+                // would otherwise silently lift the daily/project default 50 cap.
+                const filterGiven = typeof args.filter === "string" && args.filter.trim() !== "";
+                const explicit = args.limit !== undefined || args.recent !== undefined || rangeGiven || filterGiven;
                 const query = isLog && !explicit ? { ...args, recent: true, limit: 50 } : args;
                 const result = await memory.query(target, binding, {
                     filter: query.filter,
@@ -224,20 +238,26 @@ async function memoryAction(args, chatId) {
                     const annotated = args.summary
                         ? `[summary:${String(args.summary).replace(/[\n\r\t\]]/g, " ").slice(0, 120)}]\n${content}`
                         : content;
+                    // Origin project of the suggestion. Without a chat id the project
+                    // cannot be attributed, so the entry goes to the unassigned bucket
+                    // (the user confirms where it belongs) instead of shared _local.
+                    const scope = chatId === null || chatId === undefined ? exports.UNASSIGNED : projectDirOf(binding);
                     const queued = await queue.append({
                         id: `${Date.now()}-${Math.floor(Math.random() * 100000)}`,
                         target: "key",
                         content: annotated,
                         reason: "项目关键记忆需用户确认",
                         createdAt: Date.now(),
-                        projectDir: projectDirOf(binding),
+                        projectDir: scope,
                         base: binding.base,
                         workspace: binding.workspace,
                     });
                     return {
                         ok: true,
                         target,
-                        message: `已进入待确认队列（共 ${queued} 条）。用户可在「记忆进化」页面确认后才写入 KEY 记忆。`,
+                        message: queued.duplicate
+                            ? `这条内容本项目已在待确认队列中（本项目 ${queued.count} 条）。`
+                            : `已进入待确认队列（本项目 ${queued.count} 条）。用户可在「记忆进化」页面确认后才写入 KEY 记忆。`,
                     };
                 }
                 const result = await memory.add(target, String(args.content ?? ""), binding);
@@ -516,109 +536,194 @@ function keyContentProblem(text) {
     const withoutTag = value.replace(/^\[summary:[^\]]*\]\s*\n?/, "");
     return (0, store_js_1.entryContentProblem)(withoutTag);
 }
-/** Whether a queue entry belongs to the given project scope. */
+/**
+ * Queue bucket an entry belongs to. Legacy entries without a recorded origin
+ * are kept in the UNASSIGNED bucket: they are neither shown in a shared
+ * project nor written back into one by accident.
+ */
+function entryBucket(entry) {
+    return entry.projectDir !== undefined && entry.projectDir !== "" ? entry.projectDir : exports.UNASSIGNED;
+}
 function inScope(entry, projectDir) {
-    const entryDir = entry.projectDir !== undefined && entry.projectDir !== "" ? entry.projectDir : store_js_1.PROJECT_ALL;
-    return entryDir === projectDir;
+    return entryBucket(entry) === projectDir;
 }
 /**
- * Suggestion-queue operations: list / approve / archive / reject / done.
- *
- * Entries are addressed by their stable `id` (never by list position) and are
- * only visible inside the project that queued them; processing writes back to
- * that same project. The model-facing tool may only list / reject nothing:
- * approve / archive / reject require an explicit `userConfirmed` flag that
- * only the settings page sends after the user clicked a button.
+ * Tool-facing review entry point: only `list` (this chat's project) and
+ * `done` (reset the review counter). approve / archive / reject are NOT
+ * reachable from here — they live behind the settings-page channel only.
  */
 async function reviewAction(args, chatId) {
-    const { memory, archive, queue } = stores();
-    // Settings-page calls carry no chatId: they operate on the project selected there.
-    const binding = chatId === null || chatId === undefined ? await uiBinding() : await bindingFor(chatId);
-    const scope = projectDirOf(binding);
     const action = String(args.action ?? "list");
     try {
-        switch (action) {
-            case "list": {
-                const entries = (await queue.read()).filter((entry) => inScope(entry, scope));
-                return {
-                    ok: true,
-                    message: entries.length === 0 ? "本项目的待确认队列为空。" : `本项目待确认 ${entries.length} 条。`,
-                    items: entries.map((entry) => ({
-                        id: entry.id,
-                        target: entry.target,
-                        content: entry.content,
-                        reason: entry.reason,
-                        projectDir: entry.projectDir ?? store_js_1.PROJECT_ALL,
-                    })),
-                };
-            }
-            case "approve":
-            case "archive":
-            case "reject": {
-                if (args.userConfirmed !== true) {
-                    return {
-                        ok: false,
-                        message: "审查结果必须由用户在「记忆进化」设置页确认；模型不能直接采纳、归档或拒绝队列条目。",
-                    };
-                }
-                const ids = normalizeIds(args.ids);
-                if (ids.length === 0)
-                    return { ok: false, message: "请提供要处理的条目 id（来自列表）。" };
-                return await queue.update(async (all) => {
-                    const kept = [];
-                    const report = [];
-                    for (const entry of all) {
-                        const inRequested = ids.includes(entry.id) && inScope(entry, scope);
-                        if (!inRequested) {
-                            kept.push(entry);
-                            continue;
-                        }
-                        // Always write back into the project that queued the suggestion.
-                        const entryBinding = {
-                            base: entry.base ?? binding.base,
-                            workspace: entry.workspace ?? entry.projectDir !== store_js_1.PROJECT_ALL,
-                            projectDir: entry.projectDir ?? store_js_1.PROJECT_ALL,
-                        };
-                        if (action === "approve") {
-                            const result = await memory.add(entry.target, entry.content, entryBinding);
-                            report.push(`${entry.id} ${result.ok ? "已写入" : "失败：" + result.message}`);
-                            if (!result.ok)
-                                kept.push(entry);
-                        }
-                        else if (action === "archive") {
-                            const result = await archive.append(entry.target, entry.content, entryBinding);
-                            report.push(`${entry.id} ${result.ok ? "已归档" : "失败：" + result.message}`);
-                            if (!result.ok)
-                                kept.push(entry);
-                        }
-                        else {
-                            report.push(`${entry.id} 已拒绝`);
-                        }
-                    }
-                    const remaining = kept.filter((entry) => inScope(entry, scope)).length;
-                    return {
-                        entries: kept,
-                        result: action === "reject"
-                            ? { ok: true, message: `已拒绝所选条目，剩余 ${remaining} 条。`, items: remaining }
-                            : { ok: true, message: `${report.join("\n")}\n剩余 ${remaining} 条。`, items: remaining },
-                    };
-                });
-            }
-            case "done": {
-                const config = await settings();
-                if (chatId !== null && chatId !== undefined) {
-                    config.turns = { ...config.turns, [chatId]: 0 };
-                    await PluginConfig.flush(config);
-                }
-                return { ok: true, message: "已标记本轮记忆审查完成，计数归零。" };
-            }
-            default:
-                return { ok: false, message: `未知 action "${action}"。` };
+        if (action === "approve" || action === "archive" || action === "reject") {
+            return {
+                ok: false,
+                message: "采纳 / 归档 / 拒绝只能由用户在「记忆进化」设置页点击确认，模型工具不能执行。",
+            };
         }
+        if (action === "done") {
+            if (chatId === null || chatId === undefined) {
+                return { ok: false, message: "缺少会话 ID，无法重置该会话的审查计数。" };
+            }
+            const config = await settings();
+            config.turns = { ...config.turns, [chatId]: 0 };
+            await PluginConfig.flush(config);
+            return { ok: true, message: "已标记本轮记忆审查完成，计数归零。" };
+        }
+        if (action !== "list") {
+            return { ok: false, message: `未知 action "${action}"。` };
+        }
+        if (chatId === null || chatId === undefined) {
+            return { ok: false, message: "缺少会话 ID，无法确定当前项目；请在会话内调用。" };
+        }
+        const { queue } = stores();
+        const scope = projectDirOf(await bindingFor(chatId));
+        const entries = (await queue.read()).filter((entry) => inScope(entry, scope));
+        return {
+            ok: true,
+            message: entries.length === 0 ? "本项目的待确认队列为空。" : `本项目待确认 ${entries.length} 条。`,
+            items: entries.map((entry) => ({
+                id: entry.id,
+                target: entry.target,
+                content: entry.content,
+                reason: entry.reason,
+                projectDir: entryBucket(entry),
+            })),
+        };
     }
     catch (error) {
         return { ok: false, message: error instanceof Error ? error.message : String(error) };
     }
+}
+/**
+ * Settings-page review entry point. The page passes the project it was
+ * showing (`project`) and the entry ids the user clicked; the backend checks
+ * that the entries really belong to that project before touching them.
+ */
+async function reviewUiAction(args) {
+    const { memory, archive, queue } = stores();
+    const action = String(args.action ?? "");
+    const project = typeof args.project === "string" && args.project !== "" ? args.project : null;
+    if (project === null) {
+        return { ok: false, message: "缺少页面项目标识，无法确认要处理的项目。" };
+    }
+    const known = await listProjectDirs();
+    const valid = project === store_js_1.PROJECT_ALL || project === exports.UNASSIGNED || known.includes(project);
+    if (!valid) {
+        return { ok: false, message: `无效的项目标识 "${project}"。` };
+    }
+    const binding = await bindingForProject(project);
+    try {
+        if (action === "list") {
+            const entries = (await queue.read()).filter((entry) => inScope(entry, project));
+            return {
+                ok: true,
+                message: entries.length === 0 ? "本项目的待确认队列为空。" : `本项目待确认 ${entries.length} 条。`,
+                items: entries.map((entry) => ({
+                    id: entry.id,
+                    target: entry.target,
+                    content: entry.content,
+                    reason: entry.reason,
+                    projectDir: entryBucket(entry),
+                })),
+            };
+        }
+        if (action === "assign") {
+            // User explicitly attributes unassigned (origin-unknown) suggestions to
+            // a project they pick. Only entries currently in the unassigned bucket
+            // can be re-assigned, and only to a project that exists or the shared _local.
+            const ids = normalizeIds(args.ids);
+            if (ids.length === 0)
+                return { ok: false, message: "请提供要归属的条目 id。" };
+            const target = typeof args.target === "string" ? args.target : "";
+            const knownTargets = await listProjectDirs();
+            if (target === "" || (!knownTargets.includes(target) && target !== store_js_1.PROJECT_ALL)) {
+                return { ok: false, message: `无效的目标项目 "${target}"。` };
+            }
+            return await queue.update(async (all) => {
+                let moved = 0;
+                const report = [];
+                const next = all.map((entry) => {
+                    if (!ids.includes(entry.id) || entryBucket(entry) !== exports.UNASSIGNED)
+                        return entry;
+                    moved += 1;
+                    const workspace = target !== store_js_1.PROJECT_ALL;
+                    report.push(`${entry.id} 已归属到 ${target}`);
+                    return { ...entry, projectDir: target, workspace, base: workspace ? (entry.base ?? target) : (entry.base ?? "") };
+                });
+                return {
+                    entries: next,
+                    result: {
+                        ok: moved > 0,
+                        message: moved > 0 ? report.join("\n") : "没有可归属的条目（仅来源不明的条目的可归属）。",
+                    },
+                };
+            });
+        }
+        if (action !== "approve" && action !== "archive" && action !== "reject") {
+            return { ok: false, message: `未知 action "${action}"。` };
+        }
+        const ids = normalizeIds(args.ids);
+        if (ids.length === 0)
+            return { ok: false, message: "请提供要处理的条目 id（来自列表）。" };
+        return await queue.update(async (all) => {
+            const kept = [];
+            const report = [];
+            for (const entry of all) {
+                const inRequested = ids.includes(entry.id) && inScope(entry, project);
+                if (!inRequested) {
+                    kept.push(entry);
+                    continue;
+                }
+                if (action === "reject") {
+                    report.push(`${entry.id} 已拒绝`);
+                    continue;
+                }
+                // Suggestions whose origin is unknown must first be assigned by the
+                // user (or rejected); never write them into a shared/ambiguous project.
+                if (entryBucket(entry) === exports.UNASSIGNED) {
+                    report.push(`${entry.id} 来源项目不明，请先确认归属或直接拒绝`);
+                    kept.push(entry);
+                    continue;
+                }
+                const entryBinding = {
+                    base: entry.base ?? binding.base,
+                    workspace: entry.workspace ?? entryBucket(entry) !== store_js_1.PROJECT_ALL,
+                    projectDir: entryBucket(entry),
+                };
+                if (action === "approve") {
+                    const result = await memory.add(entry.target, entry.content, entryBinding);
+                    report.push(`${entry.id} ${result.ok ? "已写入" : "失败：" + result.message}`);
+                    if (!result.ok)
+                        kept.push(entry);
+                }
+                else {
+                    const result = await archive.append(entry.target, entry.content, entryBinding);
+                    report.push(`${entry.id} ${result.ok ? "已归档" : "失败：" + result.message}`);
+                    if (!result.ok)
+                        kept.push(entry);
+                }
+            }
+            const remaining = kept.filter((entry) => inScope(entry, project)).length;
+            return {
+                entries: kept,
+                result: action === "reject"
+                    ? { ok: true, message: `已拒绝所选条目，剩余 ${remaining} 条。`, items: remaining }
+                    : { ok: true, message: `${report.join("\n")}\n剩余 ${remaining} 条。`, items: remaining },
+            };
+        });
+    }
+    catch (error) {
+        return { ok: false, message: error instanceof Error ? error.message : String(error) };
+    }
+}
+/** Binding for a project directory chosen by the user (UI or CLI). */
+async function bindingForProject(project) {
+    const config = await settings();
+    if (project === store_js_1.PROJECT_ALL) {
+        return { base: config.localBase, workspace: false, projectDir: store_js_1.PROJECT_ALL };
+    }
+    return { base: config.bindings[project]?.base ?? project, workspace: true, projectDir: project };
 }
 function normalizeIds(value) {
     if (!Array.isArray(value))
@@ -701,11 +806,26 @@ async function readSettings() {
         projects: await listProjectDirs(),
     };
 }
-/** Project directories on disk (projects/<dir>), never paths outside the data root. */
+/**
+ * Project directories that can be picked in the settings page: directories on
+ * disk, the shared `_local`, and every project that still has queue entries
+ * (including the unassigned bucket) so a suggestion is never unreachable.
+ */
 async function listProjectDirs() {
     const root = dataRoot();
     const names = await exports.hostIO.listNames((0, fileio_js_1.vfsJoin)(root, "projects"));
-    return names.filter((name) => /^[0-9A-Za-z_-]+$/.test(name)).sort();
+    const dirs = names.filter((name) => /^[0-9A-Za-z_-]+$/.test(name));
+    const set = new Set(dirs);
+    set.add(store_js_1.PROJECT_ALL);
+    const { queue } = stores();
+    for (const entry of await queue.read()) {
+        const bucket = entryBucket(entry);
+        if (bucket !== store_js_1.PROJECT_ALL && /^[0-9A-Za-z_-]+$/.test(bucket))
+            set.add(bucket);
+    }
+    if ((await queue.read()).some((entry) => entryBucket(entry) === exports.UNASSIGNED))
+        set.add(exports.UNASSIGNED);
+    return [...set].sort((a, b) => (a === store_js_1.PROJECT_ALL ? -1 : b === store_js_1.PROJECT_ALL ? 1 : a.localeCompare(b)));
 }
 async function saveSettings(patch) {
     const config = await settings();
@@ -742,6 +862,25 @@ function kindOfProject(name) {
 async function browseMemory(request) {
     const { memory, archive } = stores();
     const binding = await uiBinding();
+    const shown = projectDirOf(binding);
+    if (shown === exports.UNASSIGNED) {
+        return {
+            ok: false,
+            message: "「未归属」只是待确认建议的分组，没有对应的记忆内容；请选择具体项目查看。",
+            entries: [],
+            total: 0,
+            target: String(request.target ?? ""),
+        };
+    }
+    if (typeof request.project === "string" && request.project !== "" && request.project !== shown) {
+        return {
+            ok: false,
+            message: `页面项目（${request.project}）与当前项目（${shown}）不一致，请刷新后重试。`,
+            entries: [],
+            total: 0,
+            target: String(request.target ?? ""),
+        };
+    }
     const target = String(request.target ?? "");
     if (!MEMORY_TARGETS.includes(target))
         return { ok: false, message: `无效的记忆轨 "${target}"。` };
@@ -801,20 +940,34 @@ async function enqueueSummary(request) {
         return;
     if ((config.jobs ?? []).some((job) => job.id === id))
         return;
-    // Bounded queue: the 60s clock handles one job per tick, so a long chat
-    // would otherwise grow `jobs` without limit. Drop the oldest pending jobs.
-    const kept = [...(config.jobs ?? []), { id, chatId: request.chatId, timestamp: request.timestamp, turns: bounded, summary: null, error: null, createdAt: Date.now() }];
-    config.jobs = kept.length > SUMMARY_QUEUE_LIMIT ? kept.slice(kept.length - SUMMARY_QUEUE_LIMIT) : kept;
+    const next = [...(config.jobs ?? []), { id, chatId: request.chatId, timestamp: request.timestamp, turns: bounded, summary: null, error: null, createdAt: Date.now() }];
+    // Bounded queue: the 60s clock handles one job per tick. Only evict the
+    // oldest *pending* jobs — failed (retryable) jobs and the job currently
+    // being processed are never dropped.
+    const overflow = next.length - SUMMARY_QUEUE_LIMIT;
+    if (overflow <= 0) {
+        config.jobs = next;
+    }
+    else {
+        const evictable = next
+            .filter((job) => job.error === null && job.id !== activeJobId)
+            .sort((a, b) => a.createdAt - b.createdAt);
+        const drop = new Set(evictable.slice(0, overflow).map((job) => job.id));
+        config.jobs = next.filter((job) => !drop.has(job.id));
+    }
     await PluginConfig.flush(config);
 }
-/** Maximum number of queued summary jobs kept in settings. */
+/** Maximum number of pending summary jobs kept in settings. */
 const SUMMARY_QUEUE_LIMIT = 40;
 let summaryRunning = false;
+/** Id of the job currently being processed; never evicted and failure-marked by id. */
+let activeJobId = null;
 /** Advances one queued summary job (called from the 60s host interval). */
 async function runSummaryJob() {
     if (summaryRunning)
         return;
     summaryRunning = true;
+    let jobId = null;
     try {
         const config = await settings();
         if (config.autoSummaryEnabled === false)
@@ -822,6 +975,8 @@ async function runSummaryJob() {
         const job = (config.jobs ?? []).find((item) => item.error === null);
         if (job === undefined)
             return;
+        jobId = job.id;
+        activeJobId = job.id;
         const { memory } = stores();
         const binding = await bindingFor(job.chatId);
         let summary = job.summary;
@@ -852,23 +1007,36 @@ async function runSummaryJob() {
             await PluginConfig.flush(config);
         };
         let failure = null;
+        let rejection = null;
         if (!written.has("project")) {
             const result = await memory.add("project", summary, binding);
             if (result.ok) {
                 written.add("project");
                 await persist();
             }
+            else if (result.contentRejected === true)
+                rejection = result.message;
             else
                 failure = result.message;
         }
-        if (failure === null && !written.has("daily")) {
+        if (failure === null && rejection === null && !written.has("daily")) {
             const result = await memory.add("daily", summary, binding);
             if (result.ok) {
                 written.add("daily");
                 await persist();
             }
+            else if (result.contentRejected === true)
+                rejection = result.message;
             else
                 failure = result.message;
+        }
+        if (rejection !== null) {
+            // The cached summary itself failed validation: drop it so the next
+            // attempt regenerates a valid summary from the original turns instead
+            // of retrying the same rejected text forever.
+            config.jobs = (config.jobs ?? []).map((item) => item.id === job.id ? { ...item, summary: null, turns: job.turns, writtenTracks: [...written] } : item);
+            await PluginConfig.flush(config);
+            throw new Error(`总结内容未通过校验，已丢弃缓存，下次重试会重新生成：${rejection}`);
         }
         if (failure !== null) {
             throw new Error(`写入日志失败：${failure}`);
@@ -879,21 +1047,33 @@ async function runSummaryJob() {
     catch (error) {
         const config = await settings();
         const message = error instanceof Error ? error.message : String(error);
-        // Mark the job that failed so it waits for an explicit retry (kept in queue).
-        const pending = (config.jobs ?? []).find((item) => item.error === null);
-        if (pending !== undefined) {
-            config.jobs = (config.jobs ?? []).map((item) => (item.id === pending.id ? { ...item, error: message } : item));
+        // Mark the job that actually failed (by id), so a queued job that was
+        // never processed does not inherit another job's error.
+        if (jobId !== null) {
+            config.jobs = (config.jobs ?? []).map((item) => (item.id === jobId ? { ...item, error: message } : item));
             await PluginConfig.flush(config);
         }
     }
     finally {
+        activeJobId = null;
         summaryRunning = false;
     }
 }
-/** Clears the failure flag on queued summary jobs (UI retry button). */
+/**
+ * Clears the failure flag on queued summary jobs (UI retry button). Jobs that
+ * failed on content validation lost their cached summary, so retrying them
+ * regenerates a summary; other failed jobs resume from their saved progress.
+ */
 async function retrySummaryJobs() {
     const config = await settings();
-    config.jobs = (config.jobs ?? []).map((job) => ({ ...job, error: null }));
+    config.jobs = (config.jobs ?? []).map((job) => {
+        if (job.error === null)
+            return job;
+        const contentRejected = job.error.includes("总结内容未通过校验");
+        return contentRejected
+            ? { ...job, error: null, summary: null, turns: job.turns, writtenTracks: job.writtenTracks }
+            : { ...job, error: null };
+    });
     await PluginConfig.flush(config);
     return readSettings();
 }
@@ -902,6 +1082,9 @@ function installMainRuntime() {
     ToolPkg.ipc.on(exports.IPC.memory, async (payload) => memoryAction(payload.request, payload.chatId));
     ToolPkg.ipc.on(exports.IPC.todo, async (payload) => todoAction(payload.request, payload.chatId));
     ToolPkg.ipc.on(exports.IPC.review, async (payload) => reviewAction(payload.request, payload.chatId));
+    // Settings-page-only channel: approve / archive / reject live here and are
+    // never reachable through the model-facing tool channel above.
+    ToolPkg.ipc.on(exports.IPC.reviewUi, async (payload) => reviewUiAction(payload));
     ToolPkg.ipc.on(exports.IPC.binding, async (payload) => {
         await recordBinding(payload);
     });

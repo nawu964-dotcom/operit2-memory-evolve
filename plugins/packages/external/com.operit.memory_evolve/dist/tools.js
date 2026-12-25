@@ -62,12 +62,11 @@
       "name": "memory_review",
       "display": {"label": {"zh": "记忆审查", "en": "Memory Review"}, "icon": "Rule"},
       "description": {
-        "zh": "查看本项目的记忆审查待确认队列，或标记本轮记忆审查已完成。action：list（只看本项目的建议）/ done（审查计数归零）。approve / archive / reject 只能由用户在「记忆进化」设置页点击确认，模型调用会被拒绝。",
-        "en": "List this project's pending review suggestions or mark the review complete. Approve/archive/reject are user-only in the settings page."
+        "zh": "查看本会话所属项目的记忆审查待确认队列，或标记本轮记忆审查已完成。action：list（只看当前会话项目的建议）/ done（本会话审查计数归零）。采纳 / 归档 / 拒绝只能由用户在「记忆进化」设置页点击按钮执行，模型工具无法执行。",
+        "en": "List this chat's pending review suggestions or mark the review complete. Approve/archive/reject are user-only in the settings page."
       },
       "parameters": [
-        {"name": "action", "description": {"zh": "操作类型：list / done（approve / archive / reject 仅限用户在设置页确认）", "en": "Action"}, "type": "string", "required": true},
-        {"name": "ids", "description": {"zh": "条目 id（approve / archive / reject 时需要，来自 list 返回）", "en": "Entry ids from list"}, "type": "array", "required": false}
+        {"name": "action", "description": {"zh": "操作类型：list / done（采纳 / 归档 / 拒绝仅限用户在设置页点击）", "en": "Action"}, "type": "string", "required": true}
       ]
     }
   ]

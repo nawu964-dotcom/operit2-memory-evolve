@@ -1,7 +1,7 @@
 {
   "schema_version": 1,
   "toolpkg_id": "com.operit.memory_evolve",
-  "version": "1.0.4",
+  "version": "1.0.5",
   "api_version": "2.0.1",
   "main": "dist/main.js",
   "display_name": {
@@ -9,8 +9,8 @@
     "en": "Memory Evolve"
   },
   "description": {
-    "zh": "五轨长期记忆（用户档案 / 全局记忆 / 项目关键记忆 / 项目日志 / 每日日志）、四轨待办、记忆审查确认队列，带简易设置页面。移植自 dsh-memory-evolve 一期。",
-    "en": "Five-track long-term memory, four-track todos and a memory review queue with a simple settings page."
+    "zh": "五轨长期记忆（用户档案 / 全局记忆 / 项目关键记忆 / 项目日志 / 每日日志）、四轨待办与记忆审查确认队列。",
+    "en": "Five-track long-term memory (user profile / global facts / project key memory / project log / daily log), four-track todos and a memory review confirmation queue."
   },
   "enabled_by_default": true,
   "logo": "package_logo",
