@@ -12,7 +12,7 @@
 
 ## 下载
 
-- **最新版 [v1.0.6](https://github.com/nawu964-dotcom/operit2-memory-evolve/releases/download/v1.0.6/com.operit.memory_evolve-1.0.6.toolpkg)** — `com.operit.memory_evolve-1.0.6.toolpkg`
+- **最新版 [v1.0.7](https://github.com/nawu964-dotcom/operit2-memory-evolve/releases/download/v1.0.7/com.operit.memory_evolve-1.0.7.toolpkg)** — `com.operit.memory_evolve-1.0.7.toolpkg`
 - 全部版本：[Releases](https://github.com/nawu964-dotcom/operit2-memory-evolve/releases)
 
 SHA256 与字节数写在对应 Release 说明里。
@@ -62,6 +62,12 @@ SUGGESTIONS.jsonl              待确认队列
 ```
 
 没有绑定工作区的会话共用 `projects/_local/`。
+
+## v1.0.7 更新内容
+
+### 重新发布
+
+- 代码与 1.0.6 相同，仅版本号提升到 1.0.7，重新打包并上传仓库（用于市场重新提交）。
 
 ## v1.0.6 更新内容
 
@@ -158,9 +164,9 @@ cd ../../../.. && python3 build_toolpkg.py   # 打包并校验文档版本一致
 
 | 位置 | 形式 |
 | --- | --- |
-| `manifest.json` → `version` | `1.0.6` |
-| git tag | `v1.0.6` |
-| Release 附件名 | `com.operit.memory_evolve-1.0.6.toolpkg` |
+| `manifest.json` → `version` | `1.0.7` |
+| git tag | `v1.0.7` |
+| Release 附件名 | `com.operit.memory_evolve-1.0.7.toolpkg` |
 
 自查：
 
@@ -174,7 +180,7 @@ ls artifacts/*.toolpkg
 
 | 插件 | ID | 版本 | 说明 |
 | --- | --- | --- | --- |
-| [记忆进化](plugins/packages/external/com.operit.memory_evolve/README.md) | `com.operit.memory_evolve` | 1.0.6 | 五轨长期记忆、四轨待办与记忆审查队列 |
+| [记忆进化](plugins/packages/external/com.operit.memory_evolve/README.md) | `com.operit.memory_evolve` | 1.0.7 | 五轨长期记忆、四轨待办与记忆审查队列 |
 
 ## 反馈
 

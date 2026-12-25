@@ -2,6 +2,12 @@
 
 版本号与 `plugins/packages/external/com.operit.memory_evolve/manifest.json` 的 `version` 保持一致。
 
+## 1.0.7 — 2026-12-25
+
+### 重新发布
+
+- 代码与 1.0.6 相同，仅版本号提升到 1.0.7，重新打包并上传仓库（用于市场重新提交）。
+
 ## 1.0.6 — 2026-12-25
 
 ### 修复（第三轮市场审核意见）
