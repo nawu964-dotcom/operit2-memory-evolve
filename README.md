@@ -12,7 +12,7 @@
 
 ## 下载
 
-- **最新版 [v0.3.0](https://github.com/nawu964-dotcom/operit2-memory-evolve/releases/download/v0.3.0/com.operit.memory_evolve-0.3.0.toolpkg)** — `com.operit.memory_evolve-0.3.0.toolpkg`
+- **最新版 [v1.0.4](https://github.com/nawu964-dotcom/operit2-memory-evolve/releases/download/v1.0.4/com.operit.memory_evolve-1.0.4.toolpkg)** — `com.operit.memory_evolve-1.0.4.toolpkg`
 - 全部版本：[Releases](https://github.com/nawu964-dotcom/operit2-memory-evolve/releases)
 
 SHA256 与字节数写在对应 Release 说明里。
@@ -62,6 +62,22 @@ SUGGESTIONS.jsonl              待确认队列
 ```
 
 没有绑定工作区的会话共用 `projects/_local/`。
+
+## v1.0.4 更新内容
+
+### 修复（1.0.1 ~ 1.0.4 自查 bug 与缺陷）
+
+1. **待办元数据校验**：`quadrant` / `due` / `status` / `cat` 在 add 与 update 时校验，非法值直接拒绝；不再能通过 `due="2026-12-30] [status: done"` 之类的输入注入 tag 字段，也不会因一个错误状态把已完成条目打回 pending。
+2. **手写待办保留**：没有 `[id: …]` 的手写待办不再被按 `null` id 去重合并；没有时间头的手写块原样保留。
+3. **待办列表不再吞错**：读取失败返回 `ok:false` 和具体原因，不再静默返回空列表；`dtodo update` 的 `important` / `urgent` 与 add 一致换算成四象限。
+4. **日期与过滤校验**：`dtodo list` 的 `status` / `quadrant` / `due` 过滤值、`memory list` / `search` 的 `since` / `until`、`limit` 都校验，写错返回错误；`until` 单独使用也算显式范围，不再被默认截断成 50 条。
+5. **替换保留日期**：`memory replace` 保留条目原有日期/时间戳，改写旧条目不会被盖上当天日期；`daily` 轨的 `replace` / `remove` / `archive` 会跨天查找历史文件。
+6. **待确认队列健壮性**：`SUGGESTIONS.jsonl` 中解析失败的行挪到 `SUGGESTIONS.corrupt.log`（去重，不重复追加），单行坏数据不再让整个队列不可用。
+7. **归档为单锁原子操作**：归档写入与源文件删除一起完成或一起失败；归档条目去重；手工改过的归档文件同样拒绝整文件重写。
+8. **快照容错**：`composeSnapshot` 存储失败时静默返回空串，不影响系统提示组装。
+9. **工具输出收敛**：写入类操作不再把整条轨的条目回显（原实现每次写入把 100 KB 的项目日志整份返回），只返回条数。
+10. **搜索与展开**：`search` 的日期范围也作用于归档条目；`memory expand target=daily` 跨所有每日文件读取；`total` 改为按过滤条件命中的条数。
+11. **日志总结队列有上限**：上限 40 条，超出丢弃最旧的待处理项。
 
 ## v0.3.0 更新内容
 
@@ -118,9 +134,9 @@ cd ../../../.. && python3 build_toolpkg.py   # 打包并校验文档版本一致
 
 | 位置 | 形式 |
 | --- | --- |
-| `manifest.json` → `version` | `0.3.0` |
-| git tag | `v0.3.0` |
-| Release 附件名 | `com.operit.memory_evolve-0.3.0.toolpkg` |
+| `manifest.json` → `version` | `1.0.4` |
+| git tag | `v1.0.4` |
+| Release 附件名 | `com.operit.memory_evolve-1.0.4.toolpkg` |
 
 自查：
 
@@ -134,7 +150,7 @@ ls artifacts/*.toolpkg
 
 | 插件 | ID | 版本 | 说明 |
 | --- | --- | --- | --- |
-| [记忆进化](plugins/packages/external/com.operit.memory_evolve/README.md) | `com.operit.memory_evolve` | 0.3.0 | 五轨长期记忆、四轨待办与记忆审查队列 |
+| [记忆进化](plugins/packages/external/com.operit.memory_evolve/README.md) | `com.operit.memory_evolve` | 1.0.4 | 五轨长期记忆、四轨待办与记忆审查队列 |
 
 ## 反馈
 

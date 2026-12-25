@@ -1,6 +1,6 @@
 {
   "name": "operit-memory-evolve",
-  "version": "0.3.0",
+  "version": "1.0.4",
   "private": true,
   "description": "记忆进化：五轨长期记忆、四轨待办与记忆审查队列（Operit2 ToolPkg 插件）。",
   "keywords": [

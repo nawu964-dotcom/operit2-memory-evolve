@@ -42,7 +42,6 @@ exports.IPC = {
     snapshot: "memory_evolve.snapshot",
     binding: "memory_evolve.binding",
     tick: "memory_evolve.tick",
-    stats: "memory_evolve.stats",
     summary: "memory_evolve.summary",
     browse: "memory_evolve.browse",
 };
@@ -149,6 +148,12 @@ async function memoryAction(args, chatId) {
     try {
         switch (action) {
             case "list": {
+                const rangeProblem = dateRangeProblem(args);
+                if (rangeProblem !== null)
+                    return { ok: false, target, message: rangeProblem };
+                const limitProblem = limitArgProblem(args);
+                if (limitProblem !== null)
+                    return { ok: false, target, message: limitProblem };
                 if (args.archived === true) {
                     if (target !== "memory" && target !== "user" && target !== "key") {
                         return { ok: false, target, message: "归档只支持 memory / user / key 轨。" };
@@ -164,7 +169,8 @@ async function memoryAction(args, chatId) {
                     };
                 }
                 const isLog = target === "project" || target === "daily";
-                const explicit = args.limit !== undefined || args.recent !== undefined || args.since !== undefined;
+                const rangeGiven = args.since !== undefined || args.until !== undefined;
+                const explicit = args.limit !== undefined || args.recent !== undefined || rangeGiven || args.filter !== undefined;
                 const query = isLog && !explicit ? { ...args, recent: true, limit: 50 } : args;
                 const result = await memory.query(target, binding, {
                     filter: query.filter,
@@ -173,13 +179,18 @@ async function memoryAction(args, chatId) {
                     limit: query.limit,
                     recent: query.recent,
                 });
-                const tail = isLog && !explicit ? "（日志轨默认只返回最近 50 条，可用 filter/since/until/limit 缩小范围）" : "";
+                const tail = !isLog || explicit
+                    ? ""
+                    : target === "daily"
+                        ? "（每日日志默认只读今天；查历史日期请加 since/until）"
+                        : "（日志轨默认只返回最近 50 条，可用 filter/since/until/limit 缩小范围）";
                 return {
                     ok: true,
                     target,
-                    message: `共 ${result.total} 条，返回 ${result.entries.length} 条${tail}。`,
+                    message: `命中 ${result.total} 条（总 ${result.all} 条），返回 ${result.entries.length} 条${tail}。`,
                     entries: result.entries,
                     total: result.total,
+                    all: result.all,
                     earliest: result.earliest ?? undefined,
                     latest: result.latest ?? undefined,
                 };
@@ -187,6 +198,17 @@ async function memoryAction(args, chatId) {
             case "expand": {
                 if (!MEMORY_TARGETS.includes(target)) {
                     return { ok: false, message: `无效的记忆轨 "${target}"。` };
+                }
+                if (target === "daily") {
+                    // Daily logs are one file per day: expand spans every day file,
+                    // oldest first, the same way search / date-range list read them.
+                    const queried = await memory.query("daily", binding, { allDays: true });
+                    return {
+                        ok: true,
+                        target,
+                        message: `daily 共 ${queried.entries.length} 条（含历史日期）。`,
+                        entries: queried.entries,
+                    };
                 }
                 const entries = await memory.entriesOf(target, binding);
                 return { ok: true, target, message: `${target} 共 ${entries.length} 条。`, entries };
@@ -235,14 +257,12 @@ async function memoryAction(args, chatId) {
                 if (target !== "memory" && target !== "user" && target !== "key") {
                     return { ok: false, target, message: "归档只支持 memory / user / key 轨。" };
                 }
-                const peek = await memory.peek(target, String(args.match ?? ""), binding);
-                if (!peek.ok || peek.removed === undefined)
-                    return toRecord(peek);
-                const appended = await archive.append(target, peek.removed, binding);
-                if (!appended.ok)
-                    return toRecord(appended);
-                const removed = await memory.remove(target, String(args.match ?? ""), binding);
-                return toRecord(removed);
+                const archivePath = archive.fileOf(target, binding);
+                if (archivePath === null)
+                    return { ok: false, target, message: "该轨不支持归档。" };
+                // One lock: archive write and source removal succeed or fail together.
+                const moved = await memory.moveToArchive(target, String(args.match ?? ""), binding, archivePath);
+                return toRecord(moved);
             }
             default:
                 return { ok: false, message: `未知 action "${action}"。` };
@@ -255,11 +275,37 @@ async function memoryAction(args, chatId) {
 function storeBundle() {
     return stores();
 }
+/** limit must be a positive integer when given (otherwise it would silently mean "no limit"). */
+function limitArgProblem(args) {
+    if (args.limit === undefined || args.limit === null)
+        return null;
+    const value = Number(args.limit);
+    if (!Number.isFinite(value) || value < 1 || Math.floor(value) !== value) {
+        return `无效的 limit "${String(args.limit)}"，应为正整数。`;
+    }
+    return null;
+}
+/** Validates since / until on memory list & search (YYYY-MM-DD, since <= until). */
+function dateRangeProblem(args) {
+    if (args.since !== undefined && !(0, types_js_1.isValidDateString)(String(args.since))) {
+        return `无效的起始日期 "${args.since}"，应为 YYYY-MM-DD。`;
+    }
+    if (args.until !== undefined && !(0, types_js_1.isValidDateString)(String(args.until))) {
+        return `无效的结束日期 "${args.until}"，应为 YYYY-MM-DD。`;
+    }
+    if (args.since !== undefined && args.until !== undefined && String(args.since) > String(args.until)) {
+        return `起始日期 "${args.since}" 晚于结束日期 "${args.until}"，请调换或缩小范围。`;
+    }
+    return null;
+}
 /** Cross-track search: scans the five tracks and the three archives. */
 async function searchAll(bundle, binding, args) {
     const needle = String(args.filter ?? "").trim().toLowerCase();
     if (needle === "")
         return { ok: false, message: "search 需要 filter（搜索关键词）。" };
+    const rangeProblem = dateRangeProblem(args);
+    if (rangeProblem !== null)
+        return { ok: false, message: rangeProblem };
     const hits = [];
     for (const target of MEMORY_TARGETS) {
         const rows = await bundle.memory.query(target, binding, {
@@ -275,8 +321,15 @@ async function searchAll(bundle, binding, args) {
     for (const target of ["memory", "user", "key"]) {
         const entries = await bundle.archive.entriesOf(target, binding);
         for (const entry of entries) {
-            if (entry.toLowerCase().includes(needle))
-                hits.push({ target: `${target}(归档)`, entry });
+            if (!entry.toLowerCase().includes(needle))
+                continue;
+            // Archive entries carry the same `[YYYY-MM-DD]` prefix; honor the range.
+            const date = (0, store_js_1.extractEntryDate)(entry);
+            if (args.since !== undefined && date !== null && date < String(args.since))
+                continue;
+            if (args.until !== undefined && date !== null && date > String(args.until))
+                continue;
+            hits.push({ target: `${target}(归档)`, entry });
         }
     }
     if (args.recent === true)
@@ -296,10 +349,20 @@ function applyFilters(entries, args) {
     const q = String(args.filter ?? "").trim().toLowerCase();
     if (q !== "")
         list = list.filter((entry) => entry.toLowerCase().includes(q));
-    if (args.since !== undefined)
-        list = list.filter((entry) => (entry.slice(1, 11) || "") >= String(args.since));
-    if (args.until !== undefined)
-        list = list.filter((entry) => (entry.slice(1, 11) || "") <= String(args.until));
+    // Same rule as MemoryStore.query: filter by the `[YYYY-MM-DD]` prefix when
+    // present, keep entries that carry no date prefix.
+    if (args.since !== undefined || args.until !== undefined) {
+        list = list.filter((entry) => {
+            const date = (0, store_js_1.extractEntryDate)(entry);
+            if (date === null)
+                return true;
+            if (args.since !== undefined && date < String(args.since))
+                return false;
+            if (args.until !== undefined && date > String(args.until))
+                return false;
+            return true;
+        });
+    }
     if (args.recent === true)
         list = [...list].reverse();
     const limit = Number(args.limit);
@@ -307,12 +370,17 @@ function applyFilters(entries, args) {
         list = list.slice(0, Math.floor(limit));
     return list;
 }
+/**
+ * Tool-facing result. The whole track is never echoed back (a 100 KB project
+ * log would be re-sent on every write); callers get counts plus the single
+ * affected entry in `removed` when relevant.
+ */
 function toRecord(result) {
     return {
         ok: result.ok,
         target: result.target,
         message: result.message,
-        entries: result.entries,
+        total: result.entries !== undefined ? result.entries.length : undefined,
         matches: result.matches,
         chars: result.chars,
         removed: result.removed,
@@ -328,13 +396,22 @@ async function todoAction(args, chatId) {
     const binding = await bindingFor(chatId);
     const action = String(args.action ?? "");
     const target = String(args.target ?? "life");
+    if (target !== "all" && !todo_js_1.TODO_TARGETS.includes(target)) {
+        return { ok: false, message: `无效的待办轨 "${target}"，应为 life|work|project|daily|all。` };
+    }
+    if (args.date !== undefined && target !== "daily") {
+        return { ok: false, message: `date 只适用于 daily 待办轨（当前 target=${target}）。` };
+    }
+    if (args.date !== undefined && !(0, todo_js_1.isValidTodoDate)(String(args.date))) {
+        return { ok: false, message: `无效的日期 "${args.date}"，应为 YYYY-MM-DD。` };
+    }
     const targets = target === "all" ? ["life", "work", "project", "daily"] : [target];
     try {
         switch (action) {
             case "list": {
-                if (target === "daily" && args.date !== undefined && !(0, todo_js_1.isValidTodoDate)(String(args.date))) {
-                    return { ok: false, message: `无效的日期 "${args.date}"，应为 YYYY-MM-DD。` };
-                }
+                const filterProblem = listFilterProblem(args);
+                if (filterProblem !== null)
+                    return { ok: false, message: filterProblem };
                 const result = await todo.listTodos(targets, {
                     status: args.status,
                     quadrant: args.quadrant,
@@ -351,6 +428,9 @@ async function todoAction(args, chatId) {
                     })) };
             }
             case "add": {
+                const quadrantProblem = quadrantArgProblem(args);
+                if (quadrantProblem !== null)
+                    return { ok: false, message: quadrantProblem };
                 const result = await todo.addTodo(target, String(args.content ?? ""), {
                     quadrant: resolveQuadrantArgs(args),
                     due: args.due ?? null,
@@ -363,7 +443,7 @@ async function todoAction(args, chatId) {
             case "update":
                 return await todo.updateTodo(target, String(args.id ?? ""), {
                     status: args.status,
-                    quadrant: args.quadrant,
+                    quadrant: updateQuadrant(args),
                     due: args.due,
                     cat: args.cat,
                     content: args.content,
@@ -386,6 +466,34 @@ function dailyDate(target, date) {
         throw new Error(`无效的日期 "${date}"，应为 YYYY-MM-DD。`);
     }
     return String(date);
+}
+function quadrantArgProblem(args) {
+    if (args.quadrant === undefined || args.quadrant === null)
+        return null;
+    if (/^q[1-4]$/.test(String(args.quadrant)))
+        return null;
+    return `无效的四象限 "${args.quadrant}"，应为 q1 / q2 / q3 / q4。`;
+}
+/** Quadrant patch for update: undefined = leave unchanged; maps important/urgent like add does. */
+function updateQuadrant(args) {
+    if (args.quadrant !== undefined && args.quadrant !== null)
+        return args.quadrant;
+    if (args.important === true || args.urgent === true)
+        return resolveQuadrantArgs(args) ?? undefined;
+    return undefined;
+}
+/** Validates the list filter values so a typo is an error, never a silent empty/ignored filter. */
+function listFilterProblem(args) {
+    if (args.status !== undefined && args.status !== "all" && !todo_js_1.TODO_STATUSES.includes(String(args.status))) {
+        return `无效的状态过滤 "${args.status}"，应为 ${todo_js_1.TODO_STATUSES.join(" / ")} / all。`;
+    }
+    if (args.quadrant !== undefined && args.quadrant !== "all" && !/^q[1-4]$/.test(String(args.quadrant))) {
+        return `无效的四象限过滤 "${args.quadrant}"，应为 q1 / q2 / q3 / q4 / all。`;
+    }
+    if (args.due !== undefined && !["all", "overdue", "today"].includes(String(args.due))) {
+        return `无效的 due 过滤 "${args.due}"，应为 overdue / today / all。`;
+    }
+    return null;
 }
 function resolveQuadrantArgs(args) {
     if (typeof args.quadrant === "string" && /^q[1-4]$/.test(args.quadrant))
@@ -538,28 +646,35 @@ async function noteUserTurn(chatId) {
 }
 /** Composes the memory snapshot injected into the system prompt. */
 async function composeSnapshot(request) {
-    const config = await settings();
-    if (!config.memoryEnabled)
-        return "";
-    const { memory, todo } = stores();
-    const binding = await bindingFor(request.chatId);
-    const effectiveBinding = binding.workspace ? binding : { base: config.localBase, workspace: false };
-    let dueTodos;
-    if (config.todoEnabled) {
-        const listed = await todo.listTodos(["life", "work", "project", "daily"], {}, binding);
-        dueTodos = listed.items.map((item) => {
-            const due = item.due === null ? "" : item.due < (0, types_js_1.startOfDay)() ? `逾期 ${item.due}` : item.due;
-            return `[${item.target}] ${due ? due + " " : ""}${item.text.split("\n")[0]}（id: ${item.id}）`;
+    // The snapshot is an optional prompt enrichment: a storage failure must
+    // degrade to "no snapshot" rather than break the prompt compose hook.
+    try {
+        const config = await settings();
+        if (!config.memoryEnabled)
+            return "";
+        const { memory, todo } = stores();
+        const binding = await bindingFor(request.chatId);
+        const effectiveBinding = binding.workspace ? binding : { base: config.localBase, workspace: false };
+        let dueTodos;
+        if (config.todoEnabled) {
+            const listed = await todo.listTodos(["life", "work", "project", "daily"], {}, binding);
+            dueTodos = listed.items.map((item) => {
+                const due = item.due === null ? "" : item.due < (0, types_js_1.startOfDay)() ? `逾期 ${item.due}` : item.due;
+                return `[${item.target}] ${due ? due + " " : ""}${item.text.split("\n")[0]}（id: ${item.id}）`;
+            });
+        }
+        return await (0, snapshot_js_1.renderSnapshot)(memory, effectiveBinding, {
+            memoryEnabled: config.memoryEnabled,
+            reviewEnabled: config.reviewEnabled,
+            reviewInterval: config.reviewInterval,
+            turnsSinceReview: config.turns[request.chatId] ?? 0,
+            todoEnabled: config.todoEnabled,
+            dueTodos,
         });
     }
-    return (0, snapshot_js_1.renderSnapshot)(memory, effectiveBinding, {
-        memoryEnabled: config.memoryEnabled,
-        reviewEnabled: config.reviewEnabled,
-        reviewInterval: config.reviewInterval,
-        turnsSinceReview: config.turns[request.chatId] ?? 0,
-        todoEnabled: config.todoEnabled,
-        dueTodos,
-    });
+    catch {
+        return "";
+    }
 }
 /** Settings snapshot for the UI page. */
 async function readSettings() {
@@ -686,12 +801,14 @@ async function enqueueSummary(request) {
         return;
     if ((config.jobs ?? []).some((job) => job.id === id))
         return;
-    config.jobs = [
-        ...(config.jobs ?? []),
-        { id, chatId: request.chatId, timestamp: request.timestamp, turns: bounded, summary: null, error: null, createdAt: Date.now() },
-    ];
+    // Bounded queue: the 60s clock handles one job per tick, so a long chat
+    // would otherwise grow `jobs` without limit. Drop the oldest pending jobs.
+    const kept = [...(config.jobs ?? []), { id, chatId: request.chatId, timestamp: request.timestamp, turns: bounded, summary: null, error: null, createdAt: Date.now() }];
+    config.jobs = kept.length > SUMMARY_QUEUE_LIMIT ? kept.slice(kept.length - SUMMARY_QUEUE_LIMIT) : kept;
     await PluginConfig.flush(config);
 }
+/** Maximum number of queued summary jobs kept in settings. */
+const SUMMARY_QUEUE_LIMIT = 40;
 let summaryRunning = false;
 /** Advances one queued summary job (called from the 60s host interval). */
 async function runSummaryJob() {

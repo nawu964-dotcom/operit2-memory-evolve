@@ -2,6 +2,52 @@
 
 版本号与 `plugins/packages/external/com.operit.memory_evolve/manifest.json` 的 `version` 保持一致。
 
+## 1.0.4 — 2026-12-25
+
+### 修复（自查 bug：1.0.2 ~ 1.0.4 续）
+
+- 归档轨也走规范格式检查：手工改过的归档文件不再被整文件重写（避免两条归档被合并成一条）。
+- `memory list` 的归档日期过滤改为按 `[YYYY-MM-DD]` 前缀比较，无日期前缀的条目保留。
+- `limit` 必须是正整数（`limit="abc"` / `limit=0` 报错），不再被当成“不限量”。
+- `memory expand target=daily` 跨所有每日文件读取（原只读今天，永远返回 0 条）。
+- 写入类操作不再把整条轨的条目回显到工具结果（原每次写入把 100 KB 项目日志整份返回），只返回条数。
+- 空字符串 `filter` 不再关闭日志轨默认 50 条上限。
+- 日志总结队列上限 40 条，超出丢弃最旧的待处理项。
+- 验证：`tsc` 0 错误；`tests/core.test.js`、`tests/runtime.test.js` 全过；真机 1.0.4 安装后 `memory list limit=0` 返回错误。
+
+## 1.0.3 — 2026-12-25
+
+### 修复（自查 bug：1.0.2 续）
+
+- `memory list` 的 `until` 单独使用也算显式日期范围，日志轨不再被默认截断成 50 条；带 `filter` 时不再显示默认截断尾注。
+- `memory list` / `search` 校验 `since` / `until`（合法 `YYYY-MM-DD`，且 `since <= until`）。
+- `memory list` 的 `total` 改为过滤后命中条数（另给 `all` 表示整轨条数）。
+- `search` 的日期范围也作用于归档条目。
+- `composeSnapshot` 存储失败时静默返回空串；`onMemorySnapshot` 加兜底，快照出错不影响系统提示组装。
+- `dtodo list target=daily` 默认只读当天的提示文案更正。
+- `memory archive` 改为单锁原子操作（归档写入与源删除同成同败），归档条目去重。
+- 清理无引用导出与未注册 IPC（`isWithin`、`stripEntrySummary`、`resolveQuadrant`、`IPC.stats`）。
+
+## 1.0.2 — 2026-12-25
+
+### 修复（自查 bug：1.0.1 续）
+
+- 待办列表读取失败不再静默吞成空列表，返回 `ok:false` 与原因。
+- `memory replace` 保留条目原有日期/时间戳，不再把旧条目改成当天。
+- `daily` 轨的 `replace` / `remove` / `archive` 跨天查找历史文件。
+- `dtodo update` 的 `important` / `urgent` 与 `add` 一致换算四象限。
+- `dtodo list` 校验 `status` / `quadrant` / `due` 过滤值；`target=all` 传 `date` 报错。
+- `SUGGESTIONS.corrupt.log` 不再重复追加同样的坏行。
+
+## 1.0.1 — 2026-12-25
+
+### 修复（代码自查）
+
+- 待办元数据（`quadrant` / `due` / `status` / `cat`）在 add 与 update 时校验，非法值拒绝，堵住 tag 注入与状态静默丢失。
+- 无 `[id: …]` 的手写待办不再按 `null` id 去重合并；无时间头的手写块原样保留。
+- `SUGGESTIONS.jsonl` 中解析失败的行挪到 `SUGGESTIONS.corrupt.log`，单行坏数据不再让队列不可用。
+- `dtodo` 非法 `target` 与给非 `daily` 轨传 `date` 时返回明确错误。
+
 ## 0.3.0 — 2026-12-24
 
 ### 修复（市场审核意见）

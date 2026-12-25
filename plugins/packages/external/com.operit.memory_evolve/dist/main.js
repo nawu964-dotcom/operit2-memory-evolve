@@ -34,7 +34,14 @@ async function onMemorySnapshot(event) {
         return null;
     if (typeof payload.systemPrompt !== "string")
         return null;
-    const snapshot = await ToolPkg.ipc.call(runtime_js_1.IPC.snapshot, { chatId: payload.chatId }, { targetRuntime: "main" });
+    let snapshot = "";
+    try {
+        snapshot = await ToolPkg.ipc.call(runtime_js_1.IPC.snapshot, { chatId: payload.chatId }, { targetRuntime: "main" });
+    }
+    catch {
+        // A failed snapshot must never break the prompt compose hook.
+        return null;
+    }
     if (snapshot === "")
         return null;
     return { systemPrompt: payload.systemPrompt + "\n\n" + snapshot };

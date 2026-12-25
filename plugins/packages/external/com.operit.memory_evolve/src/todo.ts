@@ -45,6 +45,8 @@ export interface TodoItem {
   cat: string | null;
   text: string;
   raw: string;
+  /** Hand-written block without a `[YYYY-MM-DD HH:MM]` header: kept verbatim on rewrite. */
+  unparsed?: boolean;
   /** Only set for items read from the daily track. */
   day?: string;
   /** Set on items from past daily files. */
@@ -91,6 +93,22 @@ export function parseTodoEntry(raw: string): TodoItem | null {
   };
 }
 
+/** A hand-written block without the metadata header: preserved verbatim, never listed or edited by id. */
+function unparsedItem(raw: string): TodoItem {
+  return {
+    id: null,
+    time: "",
+    quadrant: null,
+    due: null,
+    status: "pending",
+    doneAt: null,
+    cat: null,
+    text: raw,
+    raw,
+    unparsed: true,
+  };
+}
+
 /** Same validation for add and update: non-empty, no injection phrasing, no format-breaking delimiter. */
 export function todoTextProblem(text: string): string | null {
   const value = String(text ?? "").trim();
@@ -100,6 +118,37 @@ export function todoTextProblem(text: string): string | null {
   }
   const threat = scanThreat(value);
   return threat ?? null;
+}
+
+export const TODO_STATUSES = ["pending", "doing", "done", "blocked", "cancelled"] as const;
+
+/**
+ * Metadata validation for add / update: every field ends up inside the tag
+ * line, so an unvalidated value could inject extra "[...]" tags and change
+ * the item's status or quadrant (e.g. due="2026-12-30] [status: done").
+ */
+export function todoMetaProblem(meta: {
+  quadrant?: string | null;
+  due?: string | null;
+  cat?: string | null;
+  status?: string | null;
+}): string | null {
+  if (meta.quadrant !== undefined && meta.quadrant !== null && !/^q[1-4]$/.test(String(meta.quadrant))) {
+    return `无效的四象限 "${meta.quadrant}"，应为 q1 / q2 / q3 / q4。`;
+  }
+  if (meta.due !== undefined && meta.due !== null && !isValidTodoDate(String(meta.due))) {
+    return `无效的截止日期 "${meta.due}"，应为 YYYY-MM-DD。`;
+  }
+  if (meta.status !== undefined && meta.status !== null && !(TODO_STATUSES as readonly string[]).includes(String(meta.status))) {
+    return `无效的状态 "${meta.status}"，应为 ${TODO_STATUSES.join(" / ")}。`;
+  }
+  if (meta.cat !== undefined && meta.cat !== null) {
+    if (/[\]\[\r\n]/.test(String(meta.cat))) {
+      return "分类标签里不能有方括号或换行（会破坏待办 tag 行）。";
+    }
+    if (String(meta.cat).trim().length > 40) return "分类标签过长（最多 40 字）。";
+  }
+  return null;
 }
 
 /** Daily files live in daily/ and are addressed by a YYYY-MM-DD date. */
@@ -155,8 +204,7 @@ export class TodoStore {
       .split(ENTRY_DELIMITER)
       .map((entry) => entry.trim())
       .filter((entry) => entry.length > 0)
-      .map((entry) => parseTodoEntry(entry))
-      .filter((item): item is TodoItem => item !== null);
+      .map((entry) => parseTodoEntry(entry) ?? unparsedItem(entry));
   }
 
   async itemsOf(target: TodoTarget, binding: Binding, date?: string): Promise<TodoItem[]> {
@@ -202,6 +250,8 @@ export class TodoStore {
   ): Promise<{ ok: boolean; message: string; id?: string; target: TodoTarget }> {
     const problem = todoTextProblem(content);
     if (problem !== null) return { ok: false, message: problem, target };
+    const metaProblem = todoMetaProblem(meta);
+    if (metaProblem !== null) return { ok: false, message: metaProblem, target };
     const text = String(content ?? "").trim();
     const id = newId();
     const item = {
@@ -238,6 +288,8 @@ export class TodoStore {
       const problem = todoTextProblem(patch.content);
       if (problem !== null) return { ok: false, message: problem, target };
     }
+    const metaProblem = todoMetaProblem(patch);
+    if (metaProblem !== null) return { ok: false, message: metaProblem, target };
     type Result = { ok: boolean; message: string; target: TodoTarget };
     return this.mutate<Result>(target, binding, date, (items) => {
       const index = items.findIndex((entry) => entry.id === id);
@@ -322,21 +374,30 @@ export class TodoStore {
       let items: TodoItem[];
       try {
         items = await this.itemsOf(target, binding, options.date);
-      } catch {
-        continue;
+      } catch (error) {
+        // Surface read failures (host IO / permissions) instead of silently
+        // reporting "no todos" — the caller must know the list is incomplete.
+        throw new Error(`读取待办 ${target} 失败：${error instanceof Error ? error.message : String(error)}`);
       }
       for (const item of items) {
+        if (item.unparsed === true) continue;
         if (!wantStatus(item) || !wantQuadrant(item) || !wantDue(item) || !wantCat(item)) continue;
-        if (seen.has(item.id)) continue;
-        seen.add(item.id);
+        // Only dedupe real ids; hand-written entries without an id are all distinct.
+        if (item.id !== null) {
+          if (seen.has(item.id)) continue;
+          seen.add(item.id);
+        }
         all.push({ ...item, target });
       }
     }
     if (options.past === true && targets.includes("daily")) {
       for (const item of await this.pastItemsOf(binding, today)) {
+        if (item.unparsed === true) continue;
         if (!wantStatus(item) || !wantQuadrant(item) || !wantDue(item) || !wantCat(item)) continue;
-        if (seen.has(item.id)) continue;
-        seen.add(item.id);
+        if (item.id !== null) {
+          if (seen.has(item.id)) continue;
+          seen.add(item.id);
+        }
         const expired = !done(item) && (item.due === null || item.due < today);
         if (options.expired !== true && expired) continue;
         all.push({ ...item, past: true, target: "daily" });
@@ -415,15 +476,4 @@ export class TodoStore {
     const hint = result.hint ? `\n${result.hint}` : "";
     return `${head}\n${lines.join("\n")}\ntag 含义：q1-q4 = 四象限；due = 截止；status = 状态。后续用 dtodo action=done/update/remove 加 id 操作。${hint}`;
   }
-}
-
-/** Resolve the quadrant from a direct value or important/urgent booleans. */
-export function resolveQuadrant(args: { quadrant?: string; important?: boolean; urgent?: boolean }): string | null {
-  if (typeof args.quadrant === "string" && /^q[1-4]$/.test(args.quadrant)) return args.quadrant;
-  const important = args.important === true;
-  const urgent = args.urgent === true;
-  if (!important && !urgent) return null;
-  if (important && urgent) return "q1";
-  if (important) return "q2";
-  return "q3";
 }

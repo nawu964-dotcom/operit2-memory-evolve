@@ -22,11 +22,17 @@ export async function onMemorySnapshot(event: ToolPkg.SystemPromptComposeHookEve
   if (payload.promptFunctionType !== "CHAT") return null;
   if (!payload.chatId) return null;
   if (typeof payload.systemPrompt !== "string") return null;
-  const snapshot = await ToolPkg.ipc.call<{ chatId: string }, string>(
-    IPC.snapshot,
-    { chatId: payload.chatId },
-    { targetRuntime: "main" },
-  );
+  let snapshot = "";
+  try {
+    snapshot = await ToolPkg.ipc.call<{ chatId: string }, string>(
+      IPC.snapshot,
+      { chatId: payload.chatId },
+      { targetRuntime: "main" },
+    );
+  } catch {
+    // A failed snapshot must never break the prompt compose hook.
+    return null;
+  }
   if (snapshot === "") return null;
   return { systemPrompt: payload.systemPrompt + "\n\n" + snapshot };
 }

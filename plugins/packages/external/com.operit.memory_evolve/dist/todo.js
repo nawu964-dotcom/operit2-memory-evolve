@@ -1,11 +1,11 @@
 "use strict";
 Object.defineProperty(exports, "__esModule", { value: true });
-exports.TodoStore = exports.TODO_HEADER = exports.DEFAULT_VIEW_LIMIT = exports.TODO_TARGETS = void 0;
+exports.TodoStore = exports.TODO_STATUSES = exports.TODO_HEADER = exports.DEFAULT_VIEW_LIMIT = exports.TODO_TARGETS = void 0;
 exports.parseTodoEntry = parseTodoEntry;
 exports.todoTextProblem = todoTextProblem;
+exports.todoMetaProblem = todoMetaProblem;
 exports.isValidTodoDate = isValidTodoDate;
 exports.stampTodoLine = stampTodoLine;
-exports.resolveQuadrant = resolveQuadrant;
 /**
  * Four-track todo store, ported from dsh-memory-evolve (life / work / project / daily).
  * Same §-delimited entry format with a machine-readable tag line:
@@ -65,6 +65,21 @@ function parseTodoEntry(raw) {
         raw,
     };
 }
+/** A hand-written block without the metadata header: preserved verbatim, never listed or edited by id. */
+function unparsedItem(raw) {
+    return {
+        id: null,
+        time: "",
+        quadrant: null,
+        due: null,
+        status: "pending",
+        doneAt: null,
+        cat: null,
+        text: raw,
+        raw,
+        unparsed: true,
+    };
+}
 /** Same validation for add and update: non-empty, no injection phrasing, no format-breaking delimiter. */
 function todoTextProblem(text) {
     const value = String(text ?? "").trim();
@@ -75,6 +90,31 @@ function todoTextProblem(text) {
     }
     const threat = (0, store_js_1.scanThreat)(value);
     return threat ?? null;
+}
+exports.TODO_STATUSES = ["pending", "doing", "done", "blocked", "cancelled"];
+/**
+ * Metadata validation for add / update: every field ends up inside the tag
+ * line, so an unvalidated value could inject extra "[...]" tags and change
+ * the item's status or quadrant (e.g. due="2026-12-30] [status: done").
+ */
+function todoMetaProblem(meta) {
+    if (meta.quadrant !== undefined && meta.quadrant !== null && !/^q[1-4]$/.test(String(meta.quadrant))) {
+        return `无效的四象限 "${meta.quadrant}"，应为 q1 / q2 / q3 / q4。`;
+    }
+    if (meta.due !== undefined && meta.due !== null && !isValidTodoDate(String(meta.due))) {
+        return `无效的截止日期 "${meta.due}"，应为 YYYY-MM-DD。`;
+    }
+    if (meta.status !== undefined && meta.status !== null && !exports.TODO_STATUSES.includes(String(meta.status))) {
+        return `无效的状态 "${meta.status}"，应为 ${exports.TODO_STATUSES.join(" / ")}。`;
+    }
+    if (meta.cat !== undefined && meta.cat !== null) {
+        if (/[\]\[\r\n]/.test(String(meta.cat))) {
+            return "分类标签里不能有方括号或换行（会破坏待办 tag 行）。";
+        }
+        if (String(meta.cat).trim().length > 40)
+            return "分类标签过长（最多 40 字）。";
+    }
+    return null;
 }
 /** Daily files live in daily/ and are addressed by a YYYY-MM-DD date. */
 function isValidTodoDate(value) {
@@ -132,8 +172,7 @@ class TodoStore {
             .split(types_js_1.ENTRY_DELIMITER)
             .map((entry) => entry.trim())
             .filter((entry) => entry.length > 0)
-            .map((entry) => parseTodoEntry(entry))
-            .filter((item) => item !== null);
+            .map((entry) => parseTodoEntry(entry) ?? unparsedItem(entry));
     }
     async itemsOf(target, binding, date) {
         const text = (await this.io.readText(this.fileOf(target, binding, date))) ?? "";
@@ -167,6 +206,9 @@ class TodoStore {
         const problem = todoTextProblem(content);
         if (problem !== null)
             return { ok: false, message: problem, target };
+        const metaProblem = todoMetaProblem(meta);
+        if (metaProblem !== null)
+            return { ok: false, message: metaProblem, target };
         const text = String(content ?? "").trim();
         const id = newId();
         const item = {
@@ -194,6 +236,9 @@ class TodoStore {
             if (problem !== null)
                 return { ok: false, message: problem, target };
         }
+        const metaProblem = todoMetaProblem(patch);
+        if (metaProblem !== null)
+            return { ok: false, message: metaProblem, target };
         return this.mutate(target, binding, date, (items) => {
             const index = items.findIndex((entry) => entry.id === id);
             if (index === -1) {
@@ -253,25 +298,36 @@ class TodoStore {
             try {
                 items = await this.itemsOf(target, binding, options.date);
             }
-            catch {
-                continue;
+            catch (error) {
+                // Surface read failures (host IO / permissions) instead of silently
+                // reporting "no todos" — the caller must know the list is incomplete.
+                throw new Error(`读取待办 ${target} 失败：${error instanceof Error ? error.message : String(error)}`);
             }
             for (const item of items) {
+                if (item.unparsed === true)
+                    continue;
                 if (!wantStatus(item) || !wantQuadrant(item) || !wantDue(item) || !wantCat(item))
                     continue;
-                if (seen.has(item.id))
-                    continue;
-                seen.add(item.id);
+                // Only dedupe real ids; hand-written entries without an id are all distinct.
+                if (item.id !== null) {
+                    if (seen.has(item.id))
+                        continue;
+                    seen.add(item.id);
+                }
                 all.push({ ...item, target });
             }
         }
         if (options.past === true && targets.includes("daily")) {
             for (const item of await this.pastItemsOf(binding, today)) {
+                if (item.unparsed === true)
+                    continue;
                 if (!wantStatus(item) || !wantQuadrant(item) || !wantDue(item) || !wantCat(item))
                     continue;
-                if (seen.has(item.id))
-                    continue;
-                seen.add(item.id);
+                if (item.id !== null) {
+                    if (seen.has(item.id))
+                        continue;
+                    seen.add(item.id);
+                }
                 const expired = !done(item) && (item.due === null || item.due < today);
                 if (options.expired !== true && expired)
                     continue;
@@ -359,17 +415,3 @@ class TodoStore {
     }
 }
 exports.TodoStore = TodoStore;
-/** Resolve the quadrant from a direct value or important/urgent booleans. */
-function resolveQuadrant(args) {
-    if (typeof args.quadrant === "string" && /^q[1-4]$/.test(args.quadrant))
-        return args.quadrant;
-    const important = args.important === true;
-    const urgent = args.urgent === true;
-    if (!important && !urgent)
-        return null;
-    if (important && urgent)
-        return "q1";
-    if (important)
-        return "q2";
-    return "q3";
-}
