@@ -14,7 +14,7 @@ ROOT = os.path.dirname(os.path.abspath(__file__))
 SRC = os.path.join(ROOT, "plugins", "packages", "external", "com.operit.memory_evolve")
 OUT_DIR = os.path.join(ROOT, "artifacts")
 
-SKIP_DIRS = {"tools", "node_modules", "__pycache__", ".git", "dist-test", "node_modules"}
+SKIP_DIRS = {"tools", "node_modules", "__pycache__", ".git", "dist-test", "node_modules", "scripts"}
 SKIP_FILES = set()
 SKIP_EXT = {".pyc", ".ts.map"}
 
@@ -24,7 +24,8 @@ def collect():
     for base, dirs, files in os.walk(SRC):
         dirs[:] = [d for d in dirs if d not in SKIP_DIRS]
         for name in files:
-            if name.startswith(".") or name in SKIP_FILES:
+            # .nomedia 随包保留（与本地 scripts/build.py 的打包结果一致），其余隐藏文件仍跳过
+            if (name.startswith(".") and name != ".nomedia") or name in SKIP_FILES:
                 continue
             if os.path.splitext(name)[1] in SKIP_EXT:
                 continue
