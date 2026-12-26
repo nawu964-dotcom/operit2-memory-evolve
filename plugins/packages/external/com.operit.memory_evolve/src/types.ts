@@ -16,6 +16,11 @@ export interface Binding {
   workspace: boolean;
   /** Explicit projects/<dir> name (used by the settings page project picker). */
   projectDir?: string;
+  /**
+   * Fixed daily file name (YYYY-MM-DD.md) for background summary jobs. Left
+   * unset by normal tool calls, so the daily track keeps using today's file.
+   */
+  dailyFile?: string;
 }
 
 export interface MemoryEntryRow {

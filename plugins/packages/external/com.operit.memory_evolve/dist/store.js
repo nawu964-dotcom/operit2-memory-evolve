@@ -108,7 +108,15 @@ class MemoryStore {
             case "user":
                 return { dir: this.root, file: "USER.md" };
             case "daily":
-                return { dir: (0, fileio_js_1.vfsJoin)(this.root, exports.DAILY_DIR), file: `${(0, types_js_1.startOfDay)()}.md` };
+                // A background summary job fixes its daily file at enqueue time so a
+                // retry after midnight still checks/writes the ORIGINAL day file.
+                // Normal tool calls leave dailyFile unset and keep using today.
+                return {
+                    dir: (0, fileio_js_1.vfsJoin)(this.root, exports.DAILY_DIR),
+                    file: binding.dailyFile !== undefined && /^\d{4}-\d{2}-\d{2}\.md$/.test(binding.dailyFile)
+                        ? binding.dailyFile
+                        : `${(0, types_js_1.startOfDay)()}.md`,
+                };
             case "key":
             case "project": {
                 const dir = (0, fileio_js_1.vfsJoin)(this.root, (0, fileio_js_1.vfsJoin)("projects", this.projectDir(binding)));

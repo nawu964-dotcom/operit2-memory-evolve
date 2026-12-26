@@ -53,7 +53,9 @@ const { memoryAction, browseMemory, todoAction, reviewAction, reviewUiAction, co
 // 1.0.8: reviewUi only accepts calls from this package's Compose DSL UI context.
 const UI_META = { callerContextKey: "toolpkg_compose_dsl:com.operit.memory_evolve:ui:settings:0" };
 // 1.0.8: project binding fixed on a summary job (enqueue resolves it once).
-const LOCAL_BINDING = { base: path.join(root, "memory_evolve"), workspace: false, projectDir: "_local" };
+const localStamp = (d) => `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, "0")}-${String(d.getDate()).padStart(2, "0")}`;
+const TODAY_FILE = `${localStamp(new Date())}.md`;
+const LOCAL_BINDING = { base: path.join(root, "memory_evolve"), workspace: false, projectDir: "_local", dailyFile: TODAY_FILE };
 const ui = (args) => reviewUiAction(args, UI_META);
 
 (async () => {
@@ -529,6 +531,46 @@ const ui = (args) => reviewUiAction(args, UI_META);
   const otherPkg = await reviewUiAction({ action: "list", project: "_local" }, { callerContextKey: "toolpkg_compose_dsl:com.other.pkg:ui:settings:0" });
   assert.strictEqual(otherPkg.ok, false, JSON.stringify(otherPkg));
   assert.ok(noMeta.message.includes("设置页面"), noMeta.message);
+
+
+  // ===== 1.0.9: daily track follows the job's fixed daily file (cross-midnight retry) =====
+  const dailyDir = path.join(root, "memory_evolve", "daily");
+  fs2.mkdirSync(dailyDir, { recursive: true });
+  const stampOf = (d) => `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, "0")}-${String(d.getDate()).padStart(2, "0")}`;
+  const todayStr = stampOf(new Date());
+  const todayFile = `${todayStr}.md`;
+  const yesterday = new Date(Date.now() - 24 * 3600 * 1000);
+  const yFile = `${stampOf(yesterday)}.md`;
+  const yTs = yesterday.getTime();
+  const fixedBinding = (file) => ({ base: path.join(root, "memory_evolve"), workspace: false, projectDir: "_local", dailyFile: file });
+
+  // (a) yesterday's daily file already has the marker, writtenTracks was lost: never write today's file
+  fs2.writeFileSync(path.join(dailyDir, yFile), `[10:00] 旧总结\n[job:d1]\n`);
+  const todayBefore = fs2.existsSync(path.join(dailyDir, todayFile)) ? fs2.readFileSync(path.join(dailyDir, todayFile), "utf8") : null;
+  settingsConfig.jobs = [{ id: "d1", chatId: "chat-1", timestamp: yTs, turns: [{ kind: "user", content: "q" }], summary: "- 旧总结", error: null, createdAt: 1, binding: fixedBinding(yFile) }];
+  await runSummaryJob();
+  assert.strictEqual(settingsConfig.jobs.length, 0, JSON.stringify(settingsConfig.jobs));
+  const todayAfter = fs2.existsSync(path.join(dailyDir, todayFile)) ? fs2.readFileSync(path.join(dailyDir, todayFile), "utf8") : null;
+  assert.strictEqual(todayAfter, todayBefore, "must not write today's daily file when the fixed file already has the marker");
+  assert.ok(!(todayAfter ?? "").includes("[job:d1]"), todayAfter ?? "");
+  assert.strictEqual(fs2.readFileSync(path.join(dailyDir, yFile), "utf8").split("[job:d1]").length - 1, 1);
+
+  // (b) same-day retry twice: the daily entry with the marker exists only once
+  fs2.writeFileSync(path.join(dailyDir, todayFile), `[09:00] 今日进展\n[job:d2]\n`);
+  settingsConfig.jobs = [{ id: "d2", chatId: "chat-1", timestamp: Date.now(), turns: [{ kind: "user", content: "q" }], summary: "- 今日进展", error: null, createdAt: 2, binding: fixedBinding(todayFile) }];
+  await runSummaryJob();
+  assert.strictEqual(settingsConfig.jobs.length, 0, JSON.stringify(settingsConfig.jobs));
+  assert.strictEqual(fs2.readFileSync(path.join(dailyDir, todayFile), "utf8").split("[job:d2]").length - 1, 1);
+
+  // (c) legacy job without dailyFile: derived from the job timestamp, NOT today's file
+  fs2.writeFileSync(path.join(dailyDir, todayFile), "[08:00] 基线\n");
+  settingsConfig.jobs = [{ id: "d3", chatId: "chat-1", timestamp: yTs, turns: [], summary: "- 无 dailyFile 旧任务", error: null, createdAt: 3, binding: { base: path.join(root, "memory_evolve"), workspace: false, projectDir: "_local" } }];
+  await runSummaryJob();
+  assert.strictEqual(settingsConfig.jobs.length, 0, JSON.stringify(settingsConfig.jobs));
+  const todayNow = fs2.readFileSync(path.join(dailyDir, todayFile), "utf8");
+  assert.ok(!todayNow.includes("[job:d3]"), todayNow);
+  assert.strictEqual(fs2.readFileSync(path.join(dailyDir, yFile), "utf8").split("[job:d3]").length - 1, 1);
+  settingsConfig.jobs = [];
 
   console.log("RUNTIME CHECKS PASSED");
 })().catch((error) => {

@@ -1052,6 +1052,9 @@ async function enqueueSummary(request) {
         base: binding.base,
         workspace: binding.workspace,
         projectDir: projectDirOf(binding),
+        // Fixed at enqueue time: a retry after midnight must still check/write the
+        // day file the reply actually belongs to.
+        dailyFile: `${(0, types_js_1.startOfDay)(new Date(request.timestamp))}.md`,
     };
     const next = [
         ...(config.jobs ?? []),
@@ -1092,6 +1095,21 @@ function jobMarker(jobId) {
     return `[job:${jobId}]`;
 }
 /**
+ * Daily file a job must check and write. The job's own fixed `dailyFile` wins;
+ * legacy jobs (enqueued before 1.0.9) derive it from the job timestamp — the
+ * local date of the reply being summarized — which is deterministic across
+ * retries, so the daily track never falls back to "today's file".
+ */
+function dailyFileFor(job) {
+    const fixed = job.binding?.dailyFile;
+    if (typeof fixed === "string" && /^\d{4}-\d{2}-\d{2}\.md$/.test(fixed))
+        return fixed;
+    if (!Number.isFinite(job.timestamp)) {
+        throw new Error("任务缺少每日日志文件信息，无法安全写入，请删除该任务。");
+    }
+    return `${(0, types_js_1.startOfDay)(new Date(job.timestamp))}.md`;
+}
+/**
  * Advances one queued summary job (called from the 60s host interval).
  *
  * Order matters: the summary text is persisted but the original turns stay
@@ -1124,6 +1142,11 @@ async function runSummaryJob() {
             base: job.binding.base,
             workspace: job.binding.workspace === true,
             projectDir: job.binding.projectDir,
+            // Daily file is fixed on the job. Legacy jobs enqueued before 1.0.9 have
+            // no dailyFile: derive it from the job timestamp (the local date of the
+            // reply it summarizes). That is deterministic, so a retry on another day
+            // still lands in the same file — never "today's file".
+            dailyFile: dailyFileFor(job),
         };
         const marker = jobMarker(job.id);
         let summary = job.summary;

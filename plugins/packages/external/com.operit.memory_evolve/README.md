@@ -1,4 +1,4 @@
-# 记忆进化（Memory Evolve）v1.0.8
+# 记忆进化（Memory Evolve）v1.0.9
 
 移植自 [dsh-memory-evolve](https://github.com/csyangwen/dsh-memory-evolve) 的一期功能，运行在 Operit2 的 ToolPkg 公共接口之上（API 2.0.1）。
 
@@ -106,6 +106,12 @@ SUGGESTIONS.jsonl             待确认队列
 
 - 代码与 1.0.6 相同，仅版本号提升到 1.0.7，重新打包并上传仓库（用于市场重新提交）。
 - 版本号改为 1.0.7。
+
+## 1.0.9 待审版本
+
+- **daily 轨固定写入文件**：`SummaryJobBinding` 增加 `dailyFile`，入队时按任务时间戳固定为 `YYYY-MM-DD.md`；`runSummaryJob()` 的 marker 检查与写入都走该固定文件（`Binding.dailyFile` 仅对后台总结任务设置，`MemoryStore.locate("daily")` 优先用它；普通工具调用不设，仍用当天文件）。跨日重试不再重复写入，也不会改写到今天的新文件。
+- 旧任务（无 `dailyFile`）按 `job.timestamp` 的本地日期推算文件，不再回退到「今天」；`timestamp` 非法则报错拒绝。
+- `tests/runtime.test.js` 增加三条断言：昨日文件已有 marker 时不写今日文件、同日重试只留一条、无 `dailyFile` 旧任务按 timestamp 推算写入昨日文件。
 
 ## 1.0.8 待审版本
 

@@ -2,6 +2,14 @@
 
 版本号与 `plugins/packages/external/com.operit.memory_evolve/manifest.json` 的 `version` 保持一致。
 
+## 1.0.9 — 2026-12-26
+
+### 修复（审核意见 1 剩余部分：daily 轨跨日重试重复写入）
+
+- 自动日志总结任务入队时固定 daily 文件名（`SummaryJobBinding.dailyFile` = 任务时间戳当日 `YYYY-MM-DD.md`）；`runSummaryJob()` 的 marker 检查与写入都只针对该文件，跨日重试不再重复写入、也不改写到当天文件。
+- 旧任务（无 `dailyFile`）按 `job.timestamp` 的本地日期推算目标文件，不回退到当天；`timestamp` 非法时拒绝执行。
+- `tests/runtime.test.js` 增加跨日重试、同日重试、无 dailyFile 旧任务三条断言。
+
 ## 1.0.8 — 2026-12-26
 
 ### 修复（跨工作区记忆隔离 + 第四轮市场审核意见）

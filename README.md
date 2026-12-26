@@ -12,7 +12,7 @@
 
 ## 下载
 
-- **最新版 [v1.0.7](https://github.com/nawu964-dotcom/operit2-memory-evolve/releases/download/v1.0.8/com.operit.memory_evolve-1.0.8.toolpkg)** — `com.operit.memory_evolve-1.0.8.toolpkg`
+- **最新版 [v1.0.7](https://github.com/nawu964-dotcom/operit2-memory-evolve/releases/download/v1.0.9/com.operit.memory_evolve-1.0.9.toolpkg)** — `com.operit.memory_evolve-1.0.9.toolpkg`
 - 全部版本：[Releases](https://github.com/nawu964-dotcom/operit2-memory-evolve/releases)
 
 SHA256 与字节数写在对应 Release 说明里。
@@ -62,6 +62,15 @@ SUGGESTIONS.jsonl              待确认队列
 ```
 
 没有绑定工作区的会话共用 `projects/_local/`。
+
+## v1.0.9 更新内容
+
+### 修复（审核意见 1 剩余部分：daily 轨跨日重试重复写入）
+
+1. `SummaryJobBinding` 增加 `dailyFile`：自动日志总结任务入队时按任务时间戳固定每日文件名（`YYYY-MM-DD.md`），重试永远检查并写入这一个文件。
+2. `runSummaryJob()` 的 daily 轨 marker 检查与写入都走固定文件（`Binding.dailyFile` 仅后台总结任务设置；普通 `memory` 工具调用不设，daily 轨仍默认当天文件）。
+3. 旧任务（无 `dailyFile`）按 `job.timestamp` 的本地日期推算目标文件，不再回退到当天文件；`timestamp` 非法时拒绝执行。
+4. `tests/runtime.test.js` 增加三条断言：昨日文件已有 marker 时不写今日文件、同日重试只留一条、无 `dailyFile` 旧任务按 timestamp 写入昨日文件。
 
 ## v1.0.8 更新内容
 
@@ -176,9 +185,9 @@ cd ../../../.. && python3 build_toolpkg.py   # 打包并校验文档版本一致
 
 | 位置 | 形式 |
 | --- | --- |
-| `manifest.json` → `version` | `1.0.8` |
-| git tag | `v1.0.8` |
-| Release 附件名 | `com.operit.memory_evolve-1.0.8.toolpkg` |
+| `manifest.json` → `version` | `1.0.9` |
+| git tag | `v1.0.9` |
+| Release 附件名 | `com.operit.memory_evolve-1.0.9.toolpkg` |
 
 自查：
 
@@ -192,7 +201,7 @@ ls artifacts/*.toolpkg
 
 | 插件 | ID | 版本 | 说明 |
 | --- | --- | --- | --- |
-| [记忆进化](plugins/packages/external/com.operit.memory_evolve/README.md) | `com.operit.memory_evolve` | 1.0.8 | 五轨长期记忆、四轨待办与记忆审查队列 |
+| [记忆进化](plugins/packages/external/com.operit.memory_evolve/README.md) | `com.operit.memory_evolve` | 1.0.9 | 五轨长期记忆、四轨待办与记忆审查队列 |
 
 ## 反馈
 
