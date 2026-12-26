@@ -1,6 +1,7 @@
 "use strict";
 Object.defineProperty(exports, "__esModule", { value: true });
 exports.default = Settings;
+const pageState_js_1 = require("./pageState.js");
 const UNASSIGNED = "__unassigned__";
 const IPC_SETTINGS = "memory_evolve.settings";
 const IPC_REVIEW_UI = "memory_evolve.reviewUi";
@@ -22,8 +23,12 @@ function Settings(ctx) {
     const [autoSummary, setAutoSummary] = ctx.useState("auto-summary", true);
     const [view, setView] = ctx.useState("view", null);
     const [items, setItems] = ctx.useState("items", []);
+    /** Project the queue items were loaded under (sent back with approve/archive/reject/assign). */
+    const [itemsProject, setItemsProject] = ctx.useState("items-project", "");
     const [track, setTrack] = ctx.useState("track", "");
     const [trackEntries, setTrackEntries] = ctx.useState("track-entries", []);
+    /** Project whose entries are currently shown in the browser (list loaded under it). */
+    const [trackProject, setTrackProject] = ctx.useState("track-project", "");
     const [archived, setArchived] = ctx.useState("archived", false);
     const [notice, setNotice] = ctx.useState("notice", "");
     const [error, setError] = ctx.useState("error", "");
@@ -39,10 +44,27 @@ function Settings(ctx) {
             const project = projectOverride ?? next.project;
             const queue = await ToolPkg.ipc.call(IPC_REVIEW_UI, { action: "list", project }, { targetRuntime: "main" });
             setItems(queue.items ?? []);
+            setItemsProject(project);
+            dropStaleBrowser(project);
             setError("");
         }
         catch (err) {
             setError(err instanceof Error ? err.message : String(err));
+        }
+    }
+    /** Drops any browser list that was loaded under a different project (never act on stale rows). */
+    function dropStaleBrowser(project) {
+        if (trackProject !== "" && trackProject !== project) {
+            setTrack("");
+            setTrackEntries([]);
+            setTrackProject("");
+        }
+    }
+    /** Drops the queue list that was loaded under a different project. */
+    function dropStaleQueue(project) {
+        if (itemsProject !== "" && itemsProject !== project) {
+            setItems([]);
+            setItemsProject("");
         }
     }
     async function save() {
@@ -79,6 +101,9 @@ function Settings(ctx) {
             setView(next);
             setTrack("");
             setTrackEntries([]);
+            setTrackProject("");
+            setItems([]);
+            setItemsProject("");
             setNotice(`已切换到项目 ${project}。`);
             await load();
         }
@@ -112,13 +137,34 @@ function Settings(ctx) {
             return;
         setBusy(true);
         try {
-            const project = view !== null ? view.project : "";
-            const result = await ToolPkg.ipc.call(IPC_BROWSE, { target, archived: isArchived, entry, project }, { targetRuntime: "main" });
+            // Deletion always sends the project the displayed list was loaded under,
+            // never the currently selected project of the page.
+            const current = view !== null ? view.project : "";
+            const listProject = entry !== undefined ? (0, pageState_js_1.browseDeleteProject)(trackProject, current) : current;
+            if (entry !== undefined && listProject === null) {
+                setTrack("");
+                setTrackEntries([]);
+                setTrackProject("");
+                setNotice("列表已过期（项目已切换），已清空旧列表；请重新点开要查看的记忆轨。");
+                return;
+            }
+            const result = await ToolPkg.ipc.call(IPC_BROWSE, { target, archived: isArchived, entry, project: listProject }, { targetRuntime: "main" });
+            if (entry !== undefined) {
+                setNotice(result.message ?? (result.ok ? "已删除。" : "删除失败。"));
+                // Reload the list for the SAME project it was loaded under.
+                await load();
+                const refreshed = await ToolPkg.ipc.call(IPC_BROWSE, { target, archived: isArchived, project: listProject }, { targetRuntime: "main" });
+                setTrack(target);
+                setArchived(isArchived);
+                setTrackEntries(refreshed.entries ?? []);
+                setTrackProject(listProject);
+                return;
+            }
             setTrack(target);
             setArchived(isArchived);
             setTrackEntries(result.entries ?? []);
-            setNotice(entry !== undefined ? result.message ?? "已删除。" : "");
-            await load();
+            setTrackProject(current);
+            setNotice("");
         }
         catch (err) {
             setError(err instanceof Error ? err.message : String(err));
@@ -134,9 +180,17 @@ function Settings(ctx) {
         setBusy(true);
         setNotice("");
         try {
-            const project = view !== null ? view.project : "";
+            // The project is the one the queue list was loaded under, not the page selection.
+            const project = (0, pageState_js_1.queueActionProject)(itemsProject, view !== null ? view.project : "");
+            if (project === null) {
+                setItems([]);
+                setItemsProject("");
+                setNotice("队列列表已过期（项目已切换），已清空旧列表；正在重新加载。");
+                await load();
+                return;
+            }
             const result = await ToolPkg.ipc.call(IPC_REVIEW_UI, { action, ids: [id], project, entryProject: itemProject }, { targetRuntime: "main" });
-            setNotice(result.message ?? "已完成。");
+            setNotice(result.message ?? (result.ok === false ? "未处理任何条目。" : "已完成。"));
             await load();
         }
         catch (err) {
@@ -153,10 +207,35 @@ function Settings(ctx) {
         setBusy(true);
         setNotice("");
         try {
-            const project = view !== null ? view.project : "";
+            const project = (0, pageState_js_1.queueActionProject)(itemsProject, view !== null ? view.project : "");
+            if (project === null) {
+                setItems([]);
+                setItemsProject("");
+                setNotice("队列列表已过期（项目已切换），已清空旧列表；正在重新加载。");
+                await load();
+                return;
+            }
             const result = await ToolPkg.ipc.call(IPC_REVIEW_UI, { action: "assign", ids: [id], project, entryProject: itemProject, target }, { targetRuntime: "main" });
-            setNotice(result.message ?? "已归属。");
+            setNotice(result.message ?? (result.ok === false ? "未处理任何条目。" : "已归属。"));
             await load();
+        }
+        catch (err) {
+            setError(err instanceof Error ? err.message : String(err));
+        }
+        finally {
+            setBusy(false);
+        }
+    }
+    /** Deletes one failed summary job from the queue (the only cleanup entry for unrecoverable jobs). */
+    async function deleteFailedJob(id) {
+        if (busy)
+            return;
+        setBusy(true);
+        setNotice("");
+        try {
+            const next = await ToolPkg.ipc.call(IPC_SETTINGS, { action: "deleteJobs", ids: [id] }, { targetRuntime: "main" });
+            setView(next);
+            setNotice(next.deleteMessage ?? "已处理。");
         }
         catch (err) {
             setError(err instanceof Error ? err.message : String(err));
@@ -224,6 +303,10 @@ function Settings(ctx) {
             ...(view.summaryErrors.length > 0
                 ? [
                     UI.OutlinedButton({ enabled: !busy, onClick: () => { void retrySummary(); } }, UI.Text({ text: "重试失败总结", inheritStyle: true })),
+                    ...(view.failedJobs ?? []).map((job) => UI.Row({ fillMaxWidth: true, spacing: 8, verticalAlignment: "center" }, [
+                        UI.Text({ text: `失败任务 ${job.id}：${job.error}`, style: "bodySmall", color: colors.error, modifier: M.weight(1) }),
+                        UI.OutlinedButton({ enabled: !busy, onClick: () => { void deleteFailedJob(job.id); } }, UI.Text({ text: "删除该失败任务", inheritStyle: true })),
+                    ])),
                 ]
                 : []),
             UI.FlowRow({ fillMaxWidth: true, spacing: 12, runSpacing: 6 }, [

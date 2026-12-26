@@ -50,6 +50,12 @@ global.Tools = {
 
 const { memoryAction, browseMemory, todoAction, reviewAction, reviewUiAction, composeSnapshot, readSettings, settings } = require("../dist/runtime.js");
 
+// 1.0.8: reviewUi only accepts calls from this package's Compose DSL UI context.
+const UI_META = { callerContextKey: "toolpkg_compose_dsl:com.operit.memory_evolve:ui:settings:0" };
+// 1.0.8: project binding fixed on a summary job (enqueue resolves it once).
+const LOCAL_BINDING = { base: path.join(root, "memory_evolve"), workspace: false, projectDir: "_local" };
+const ui = (args) => reviewUiAction(args, UI_META);
+
 (async () => {
   // write into two different tracks then search across them
   let r = await memoryAction({ action: "add", target: "memory", content: "关键字 quokka-77 在全局" }, null);
@@ -105,19 +111,20 @@ const { memoryAction, browseMemory, todoAction, reviewAction, reviewUiAction, co
   const forged = await reviewAction({ action: "approve", ids: [queueList.items[0].id], userConfirmed: true }, "chat-1");
   assert.strictEqual(forged.ok, false);
   // the settings-page channel accepts it only with the project the page showed
-  const wrongProject = await reviewUiAction({ action: "approve", ids: [queueList.items[0].id], project: "bad/../name", entryProject: "_local" });
+  const wrongProject = await ui({ action: "approve", ids: [queueList.items[0].id], project: "bad/../name", entryProject: "_local" });
   assert.strictEqual(wrongProject.ok, false, JSON.stringify(wrongProject));
-  const unknownProject = await reviewUiAction({ action: "approve", ids: [queueList.items[0].id], project: "deadbeef", entryProject: "_local" });
+  const unknownProject = await ui({ action: "approve", ids: [queueList.items[0].id], project: "deadbeef", entryProject: "_local" });
   assert.strictEqual(unknownProject.ok, false, JSON.stringify(unknownProject));
   // 1.0.6: missing or mismatched entry project marker is rejected (never falls back to the current selection)
-  const noMarker = await reviewUiAction({ action: "approve", ids: [queueList.items[0].id], project: "_local" });
+  const noMarker = await ui({ action: "approve", ids: [queueList.items[0].id], project: "_local" });
   assert.strictEqual(noMarker.ok, false, JSON.stringify(noMarker));
-  const wrongMarker = await reviewUiAction({ action: "approve", ids: [queueList.items[0].id], project: "_local", entryProject: "deadbeef" });
-  assert.strictEqual(wrongMarker.ok, true, JSON.stringify(wrongMarker));
+  const wrongMarker = await ui({ action: "approve", ids: [queueList.items[0].id], project: "_local", entryProject: "deadbeef" });
+  assert.strictEqual(wrongMarker.ok, false, JSON.stringify(wrongMarker));
   assert.ok(wrongMarker.message.includes("所属项目与页面不一致"), wrongMarker.message);
+  assert.ok(wrongMarker.message.includes("没有采纳任何条目"), wrongMarker.message);
   const stillThere = await reviewAction({ action: "list" }, "chat-1");
   assert.strictEqual(stillThere.items.length, 1, JSON.stringify(stillThere));
-  const ok = await reviewUiAction({ action: "approve", ids: [queueList.items[0].id], project: "_local", entryProject: "_local" });
+  const ok = await ui({ action: "approve", ids: [queueList.items[0].id], project: "_local", entryProject: "_local" });
   assert.strictEqual(ok.ok, true, JSON.stringify(ok));
   assert.strictEqual((await reviewAction({ action: "list" }, "chat-1")).items.length, 0);
 
@@ -295,30 +302,30 @@ const { memoryAction, browseMemory, todoAction, reviewAction, reviewUiAction, co
   const legacyView = await readSettings();
   assert.ok(legacyView.projects.includes("__unassigned__"), JSON.stringify(legacyView.projects));
   assert.strictEqual(legacyView.pending, 0, "legacy entries must not be counted under _local");
-  const unassignedList = await reviewUiAction({ action: "list", project: "__unassigned__" });
+  const unassignedList = await ui({ action: "list", project: "__unassigned__" });
   assert.strictEqual(unassignedList.ok, true, JSON.stringify(unassignedList));
   assert.strictEqual(unassignedList.items.length, 1);
   // unassigned entries cannot be approved into a project until attributed
-  const blockedApprove = await reviewUiAction({ action: "approve", ids: ["legacy-1"], project: "__unassigned__", entryProject: "__unassigned__" });
-  assert.strictEqual(blockedApprove.ok, true, JSON.stringify(blockedApprove));
+  const blockedApprove = await ui({ action: "approve", ids: ["legacy-1"], project: "__unassigned__", entryProject: "__unassigned__" });
+  assert.strictEqual(blockedApprove.ok, false, JSON.stringify(blockedApprove));
   assert.ok(blockedApprove.message.includes("来源项目不明"), blockedApprove.message);
   // 1.0.6: assign requires the source bucket to be unassigned, entry marker unassigned, and a real target
-  const assignWrongSource = await reviewUiAction({ action: "assign", ids: ["legacy-1"], project: "_local", entryProject: "__unassigned__", target: "_local" });
+  const assignWrongSource = await ui({ action: "assign", ids: ["legacy-1"], project: "_local", entryProject: "__unassigned__", target: "_local" });
   assert.strictEqual(assignWrongSource.ok, false, JSON.stringify(assignWrongSource));
-  const assignWrongMarker = await reviewUiAction({ action: "assign", ids: ["legacy-1"], project: "__unassigned__", entryProject: "_local", target: "_local" });
+  const assignWrongMarker = await ui({ action: "assign", ids: ["legacy-1"], project: "__unassigned__", entryProject: "_local", target: "_local" });
   assert.strictEqual(assignWrongMarker.ok, false, JSON.stringify(assignWrongMarker));
-  const assignNoMarker = await reviewUiAction({ action: "assign", ids: ["legacy-1"], project: "__unassigned__", target: "_local" });
+  const assignNoMarker = await ui({ action: "assign", ids: ["legacy-1"], project: "__unassigned__", target: "_local" });
   assert.strictEqual(assignNoMarker.ok, false, JSON.stringify(assignNoMarker));
-  const assignBadTarget = await reviewUiAction({ action: "assign", ids: ["legacy-1"], project: "__unassigned__", entryProject: "__unassigned__", target: "no-such-project" });
+  const assignBadTarget = await ui({ action: "assign", ids: ["legacy-1"], project: "__unassigned__", entryProject: "__unassigned__", target: "no-such-project" });
   assert.strictEqual(assignBadTarget.ok, false, JSON.stringify(assignBadTarget));
-  const assignToUnassigned = await reviewUiAction({ action: "assign", ids: ["legacy-1"], project: "__unassigned__", entryProject: "__unassigned__", target: "__unassigned__" });
+  const assignToUnassigned = await ui({ action: "assign", ids: ["legacy-1"], project: "__unassigned__", entryProject: "__unassigned__", target: "__unassigned__" });
   assert.strictEqual(assignToUnassigned.ok, false, JSON.stringify(assignToUnassigned));
   // user attributes it to _local, then approves
-  const assigned = await reviewUiAction({ action: "assign", ids: ["legacy-1"], project: "__unassigned__", entryProject: "__unassigned__", target: "_local" });
+  const assigned = await ui({ action: "assign", ids: ["legacy-1"], project: "__unassigned__", entryProject: "__unassigned__", target: "_local" });
   assert.strictEqual(assigned.ok, true, JSON.stringify(assigned));
-  const nowLocal = await reviewUiAction({ action: "list", project: "_local" });
+  const nowLocal = await ui({ action: "list", project: "_local" });
   assert.ok(nowLocal.items.some((item) => item.id === "legacy-1"), JSON.stringify(nowLocal.items));
-  const okAfterAssign = await reviewUiAction({ action: "approve", ids: ["legacy-1"], project: "_local", entryProject: "_local" });
+  const okAfterAssign = await ui({ action: "approve", ids: ["legacy-1"], project: "_local", entryProject: "_local" });
   assert.strictEqual(okAfterAssign.ok, true, JSON.stringify(okAfterAssign));
   // 1.0.6: browse delete requires the project marker the list was loaded under
   const loadedMemory = await browseMemory({ target: "memory", project: "_local" });
@@ -389,13 +396,13 @@ const { memoryAction, browseMemory, todoAction, reviewAction, reviewUiAction, co
   };
   try {
     // (a) summary is persisted together with turns; turns are NOT cleared before the job finishes
-    settingsConfig.jobs = [{ id: "s-1", chatId: "chat-1", timestamp: 5, turns: [{ kind: "user", content: "q" }, { kind: "assistant", content: "a" }], summary: null, error: null, createdAt: 5 }];
+    settingsConfig.jobs = [{ id: "s-1", chatId: "chat-1", timestamp: 5, turns: [{ kind: "user", content: "q" }, { kind: "assistant", content: "a" }], summary: null, error: null, createdAt: 5, binding: LOCAL_BINDING }];
     await runSummaryJob();
     assert.strictEqual(callCount, 1);
     assert.strictEqual(settingsConfig.jobs.length, 0, "job removed after both tracks written");
 
     // (b) partial write with a later retry: marker prevents duplicate append even when date differs
-    settingsConfig.jobs = [{ id: "s-2", chatId: "chat-1", timestamp: 6, turns: [{ kind: "user", content: "q2" }, { kind: "assistant", content: "a2" }], summary: null, error: null, createdAt: 6 }];
+    settingsConfig.jobs = [{ id: "s-2", chatId: "chat-1", timestamp: 6, turns: [{ kind: "user", content: "q2" }, { kind: "assistant", content: "a2" }], summary: null, error: null, createdAt: 6, binding: LOCAL_BINDING }];
     // Simulate: first attempt failed after project written but before writtenTracks persisted.
     const projEntriesBefore = (await memoryAction({ action: "list", target: "project" }, "chat-1")).total;
     const memRoot = path.join(root, "memory_evolve");
@@ -416,7 +423,7 @@ const { memoryAction, browseMemory, todoAction, reviewAction, reviewUiAction, co
     Tools.Chat.call = origCall;
   }
   // (c) job with no turns gives an explicit error instead of calling the model with empty input
-  settingsConfig.jobs = [{ id: "s-3", chatId: "chat-1", timestamp: 7, turns: [], summary: null, error: null, createdAt: 7 }];
+  settingsConfig.jobs = [{ id: "s-3", chatId: "chat-1", timestamp: 7, turns: [], summary: null, error: null, createdAt: 7, binding: LOCAL_BINDING }];
   const callsBefore = callCount;
   await runSummaryJob();
   assert.ok(settingsConfig.jobs[0].error && settingsConfig.jobs[0].error.includes("缺少原对话片段"), JSON.stringify(settingsConfig.jobs[0]));
@@ -425,7 +432,7 @@ const { memoryAction, browseMemory, todoAction, reviewAction, reviewUiAction, co
   await retrySummaryJobs();
   assert.strictEqual(settingsConfig.jobs[0].retained, true, JSON.stringify(settingsConfig.jobs[0]));
   // fill queue past limit: retained job survives
-  settingsConfig.jobs = [{ id: "s-4", chatId: "chat-1", timestamp: 8, turns: [{ kind: "user", content: "q" }], summary: null, error: "X", retained: true, createdAt: 8 }];
+  settingsConfig.jobs = [{ id: "s-4", chatId: "chat-1", timestamp: 8, turns: [{ kind: "user", content: "q" }], summary: null, error: "X", retained: true, createdAt: 8, binding: LOCAL_BINDING }];
   const origGet2 = Tools.Chat.getMessages;
   Tools.Chat.getMessages = async (cid, opts) => ({
     messages: Array.from({ length: 12 }, (_, i) => ({ sender: i % 2 ? "assistant" : "user", content: "m" + i, timestamp: 100 + i })),
@@ -438,6 +445,90 @@ const { memoryAction, browseMemory, todoAction, reviewAction, reviewUiAction, co
   assert.ok(settingsConfig.jobs.some((j) => j.id === "s-4" && j.retained === true), "retained job must not be evicted");
   settingsConfig.jobs = [];
   settingsConfig.jobs = [];
+
+
+  // ===== 1.0.8 =====
+  const { recordBinding, deleteFailedSummaryJobs } = require("../dist/runtime.js");
+  const { projectHash } = require("../dist/types.js");
+  const memRoot8 = path.join(root, "memory_evolve");
+
+  // 1.0.8 (问题 1): the compose-stage snapshot uses THIS turn's workspacePath, not the cached binding
+  const wsA = "/ws/projectA";
+  const wsB = "/ws/projectB";
+  const dirA = projectHash(wsA);
+  const dirB = projectHash(wsB);
+  fs2.mkdirSync(path.join(memRoot8, "projects", dirA), { recursive: true });
+  fs2.mkdirSync(path.join(memRoot8, "projects", dirB), { recursive: true });
+  fs2.writeFileSync(path.join(memRoot8, "projects", dirA, "KEY.md"), "[2026-12-01] KEY-A-marker\n");
+  fs2.writeFileSync(path.join(memRoot8, "projects", dirB, "KEY.md"), "[2026-12-01] KEY-B-marker\n");
+  await recordBinding({ chatId: "chat-switch", base: wsA, workspace: true });
+  // switch workspace to B: the very first compose of the new turn must already see B
+  const snapB = await composeSnapshot({ chatId: "chat-switch", workspacePath: wsB });
+  assert.ok(snapB.includes("KEY-B-marker"), snapB);
+  assert.ok(!snapB.includes("KEY-A-marker"), snapB);
+  // the early recording keeps the cached binding consistent with that turn
+  const sCfg = await settings();
+  assert.strictEqual(sCfg.bindings["chat-switch"].base, wsB, JSON.stringify(sCfg.bindings["chat-switch"]));
+  // without workspacePath the previous behavior (cached binding) is kept
+  const snapCached = await composeSnapshot({ chatId: "chat-switch" });
+  assert.ok(snapCached.includes("KEY-B-marker"), snapCached);
+
+  // 1.0.8 (问题 2 / 意见 1): a summary job writes into the project fixed at enqueue time,
+  // even when the chat has meanwhile switched to another workspace
+  await recordBinding({ chatId: "chat-sum", base: wsA, workspace: true });
+  settingsConfig.jobs = [];
+  const origGet3 = Tools.Chat.getMessages;
+  Tools.Chat.getMessages = async () => ({ messages: [{ sender: "user", content: "q", timestamp: 500 }, { sender: "ai", content: "a", timestamp: 501 }] });
+  await enqueueSummary({ chatId: "chat-sum", timestamp: 501, sender: "ai", content: "a" });
+  Tools.Chat.getMessages = origGet3;
+  assert.strictEqual(settingsConfig.jobs.length, 1);
+  const jobA = settingsConfig.jobs[0];
+  assert.ok(jobA.binding !== undefined, JSON.stringify(jobA));
+  const jobDir = jobA.binding.projectDir;
+  assert.notStrictEqual(jobDir, "_local");
+  // switch the chat to B, then retry the job
+  await recordBinding({ chatId: "chat-sum", base: wsB, workspace: true });
+  Tools.Chat.call = async () => ({ text: "- 进展：A 项目总结" });
+  await runSummaryJob();
+  Tools.Chat.call = origCall;
+  assert.strictEqual(settingsConfig.jobs.length, 0, JSON.stringify(settingsConfig.jobs));
+  const aLog = fs2.readFileSync(path.join(memRoot8, "projects", jobDir, "MEMORY.md"), "utf8");
+  assert.ok(aLog.includes("A 项目总结"), aLog);
+  assert.ok(aLog.includes(`[job:${jobA.id}]`), aLog);
+  const bDir = path.join(memRoot8, "projects", dirB);
+  const bLogPath = path.join(bDir, "MEMORY.md");
+  assert.ok(!fs2.existsSync(bLogPath) || !fs2.readFileSync(bLogPath, "utf8").includes("A 项目总结"), "must not write into project B");
+
+  // 1.0.8: a legacy job WITHOUT a binding is refused instead of falling back to the current chat binding
+  settingsConfig.jobs = [{ id: "legacy-job", chatId: "chat-sum", timestamp: 600, turns: [{ kind: "user", content: "q" }], summary: "- 旧任务总结", error: null, createdAt: 600 }];
+  const beforeB = fs2.existsSync(bLogPath) ? fs2.readFileSync(bLogPath, "utf8") : "";
+  await runSummaryJob();
+  assert.ok(settingsConfig.jobs[0].error && settingsConfig.jobs[0].error.includes("缺少项目绑定"), JSON.stringify(settingsConfig.jobs[0]));
+  assert.ok(settingsConfig.jobs[0].error.includes("删除"), settingsConfig.jobs[0].error);
+  assert.strictEqual(fs2.existsSync(bLogPath) ? fs2.readFileSync(bLogPath, "utf8") : "", beforeB, "legacy job must not write to the current binding");
+
+  // 1.0.8 (意见 4): deleting failed jobs removes only failed ones; pending jobs survive
+  settingsConfig.jobs = [
+    { id: "f-1", chatId: "c", timestamp: 1, turns: [], summary: null, error: "缺少原对话片段", createdAt: 1, binding: LOCAL_BINDING },
+    { id: "f-2", chatId: "c", timestamp: 2, turns: [], summary: null, error: "缺少项目绑定", createdAt: 2, binding: LOCAL_BINDING },
+    { id: "p-1", chatId: "c", timestamp: 3, turns: [{ kind: "user", content: "q" }], summary: null, error: null, createdAt: 3, binding: LOCAL_BINDING },
+  ];
+  const afterDeleteOne = await deleteFailedSummaryJobs(["f-1"]);
+  assert.strictEqual(afterDeleteOne.removed, 1);
+  assert.deepStrictEqual(settingsConfig.jobs.map((j) => j.id), ["f-2", "p-1"]);
+  const afterDeleteAll = await deleteFailedSummaryJobs();
+  assert.strictEqual(afterDeleteAll.removed, 1);
+  assert.deepStrictEqual(settingsConfig.jobs.map((j) => j.id), ["p-1"]);
+  settingsConfig.jobs = [];
+
+  // 1.0.8 (意见 5): the settings-page review channel rejects callers that are not this package's UI context
+  const noMeta = await reviewUiAction({ action: "list", project: "_local" });
+  assert.strictEqual(noMeta.ok, false, JSON.stringify(noMeta));
+  const toolMeta = await reviewUiAction({ action: "list", project: "_local" }, { callerContextKey: "toolpkg_main:com.operit.memory_evolve" });
+  assert.strictEqual(toolMeta.ok, false, JSON.stringify(toolMeta));
+  const otherPkg = await reviewUiAction({ action: "list", project: "_local" }, { callerContextKey: "toolpkg_compose_dsl:com.other.pkg:ui:settings:0" });
+  assert.strictEqual(otherPkg.ok, false, JSON.stringify(otherPkg));
+  assert.ok(noMeta.message.includes("设置页面"), noMeta.message);
 
   console.log("RUNTIME CHECKS PASSED");
 })().catch((error) => {

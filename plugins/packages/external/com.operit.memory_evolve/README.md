@@ -1,4 +1,4 @@
-# 记忆进化（Memory Evolve）v1.0.7
+# 记忆进化（Memory Evolve）v1.0.8
 
 移植自 [dsh-memory-evolve](https://github.com/csyangwen/dsh-memory-evolve) 的一期功能，运行在 Operit2 的 ToolPkg 公共接口之上（API 2.0.1）。
 
@@ -106,6 +106,17 @@ SUGGESTIONS.jsonl             待确认队列
 
 - 代码与 1.0.6 相同，仅版本号提升到 1.0.7，重新打包并上传仓库（用于市场重新提交）。
 - 版本号改为 1.0.7。
+
+## 1.0.8 待审版本
+
+- **快照注入改用当轮工作区**：`onMemorySnapshot` 把 hook payload 的 `workspacePath` 传给 `composeSnapshot`，切换工作区后的第一轮注入即使用新项目，不再用上一轮 finalize 才写入的缓存绑定；同时把该绑定提前写回 `settings.bindings[chatId]`（写失败不阻断快照）。无 `workspacePath` 时仍回退到缓存绑定。
+- **自动总结任务固定写入项目**：`SummaryJob` 入队时记录 `binding { base, workspace, projectDir }`，`runSummaryJob()` 不再调用 `bindingFor(chatId)`，重试始终写入入队时的原项目原文件；缺少绑定的旧任务直接报错「任务缺少项目绑定，无法安全写入，请删除该任务」，不会落到当前会话绑定。
+- **设置页删除列表 / 队列均使用列表加载时的项目**：页面状态保存 `trackProject` / `itemsProject`，删除与采纳 / 归档 / 拒绝 / 归属都发送列表加载时的项目；项目切换时清空旧列表与旧队列（`src/pageState.ts` 纯函数规则）。
+- **回执反映实际结果**：队列拒绝 / 采纳 / 归档若全部条目因项目不一致、来源不明、写入失败或未找到而未处理，返回 `ok:false` 并说明原因；部分处理时 `ok:true` 并报告「已处理 N 条，跳过 M 条」。
+- **失败总结任务可清理**：设置页对每个失败任务显示「删除该失败任务」，新增 IPC `memory_evolve.settings { action: "deleteJobs", ids }` → `deleteFailedSummaryJobs()`，只删除 `error` 非空的任务，不影响 pending / retained；`runSummaryJob()` 的缺少片段提示改为「可在设置页删除该失败任务」。
+- **reviewUi 来源隔离**：`reviewUiAction(args, meta)` 校验 `meta.callerContextKey` 前缀 `toolpkg_compose_dsl:com.operit.memory_evolve`，非设置页 UI 上下文（main / sandbox / 无 meta）一律拒绝。
+- 新增 `tests/ipc.test.js`：用模拟宿主 `ToolPkg.ipc.on/call` 走完整 IPC 流程验证设置页通道（list / approve / archive / reject / assign / browse 删除 / settings save / retry / deleteJobs / snapshot）。
+- 版本号改为 1.0.8。
 
 ## 本版本未包含（原插件其余部分）
 

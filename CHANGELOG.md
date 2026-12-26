@@ -2,6 +2,18 @@
 
 版本号与 `plugins/packages/external/com.operit.memory_evolve/manifest.json` 的 `version` 保持一致。
 
+## 1.0.8 — 2026-12-26
+
+### 修复（跨工作区记忆隔离 + 第四轮市场审核意见）
+
+- 切换工作区后第一轮快照即使用新项目：`onMemorySnapshot` 传 `workspacePath`，`composeSnapshot` 优先用它解析并提前写回绑定。
+- 自动日志总结任务在入队时固定项目绑定，重试仍写原项目；无绑定旧任务拒绝写入当前绑定。
+- 设置页记忆删除 / 队列操作发送列表加载时的项目，切项目清空旧列表与旧队列。
+- 队列回执按实际结果返回（全部未处理时 `ok:false`，部分处理时报告已处理与跳过数量）。
+- 设置页可逐个删除失败总结任务（新增 `settings { action: "deleteJobs" }`），只删 `error` 非空的任务。
+- `reviewUi` 只接受本包 Compose DSL UI 上下文调用（校验 `meta.callerContextKey`）。
+- 新增 `tests/ipc.test.js`：模拟宿主走完整 IPC 流程验证设置页通道。
+
 ## 1.0.7 — 2026-12-25
 
 ### 重新发布

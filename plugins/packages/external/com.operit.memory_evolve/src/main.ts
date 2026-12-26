@@ -22,11 +22,15 @@ export async function onMemorySnapshot(event: ToolPkg.SystemPromptComposeHookEve
   if (payload.promptFunctionType !== "CHAT") return null;
   if (!payload.chatId) return null;
   if (typeof payload.systemPrompt !== "string") return null;
+  // The compose stage runs before the finalize stage writes the binding, so a
+  // project switch would otherwise inject the previous project's memory for one
+  // turn. The hook payload carries this turn's authoritative workspace path.
+  const workspacePath = typeof payload.workspacePath === "string" ? payload.workspacePath : "";
   let snapshot = "";
   try {
-    snapshot = await ToolPkg.ipc.call<{ chatId: string }, string>(
+    snapshot = await ToolPkg.ipc.call<{ chatId: string; workspacePath?: string }, string>(
       IPC.snapshot,
-      { chatId: payload.chatId },
+      { chatId: payload.chatId, workspacePath },
       { targetRuntime: "main" },
     );
   } catch {

@@ -37,6 +37,13 @@ export const IPC = {
 /** Queue bucket for suggestions whose project origin is unknown (never auto-assigned to _local). */
 export const UNASSIGNED = "__unassigned__";
 
+/** Project target fixed when a summary job is enqueued (never re-resolved on retry). */
+export interface SummaryJobBinding {
+  base: string;
+  workspace: boolean;
+  projectDir: string;
+}
+
 /** One background log-summary job fed by the message hook. */
 export interface SummaryJob {
   id: string;
@@ -47,6 +54,8 @@ export interface SummaryJob {
   summary: string | null;
   /** Tracks already written for this summary (retry never appends twice). */
   writtenTracks?: string[];
+  /** Project the job belongs to, captured at enqueue time; absent only on legacy jobs. */
+  binding?: SummaryJobBinding;
   error: string | null;
   createdAt: number;
   /** Retried by the user: not evictable until it finishes or fails again. */
@@ -659,12 +668,28 @@ export async function reviewAction(args: ReviewArgs, chatId: string | null): Pro
   }
 }
 
+function isSettingsUiCaller(meta: { callerContextKey?: string } | undefined): boolean {
+  const key = typeof meta?.callerContextKey === "string" ? meta.callerContextKey : "";
+  return key.startsWith("toolpkg_compose_dsl:com.operit.memory_evolve");
+}
+
 /**
  * Settings-page review entry point. The page passes the project it was
  * showing (`project`) and the entry ids the user clicked; the backend checks
  * that the entries really belong to that project before touching them.
+ * Source isolation: only the Compose DSL UI context of this package may call
+ * this channel; tool / sandbox / main callers are rejected (fail closed).
  */
-export async function reviewUiAction(args: ReviewUiArgs): Promise<Record<string, unknown>> {
+export async function reviewUiAction(
+  args: ReviewUiArgs,
+  meta?: { callerContextKey?: string },
+): Promise<Record<string, unknown>> {
+  if (!isSettingsUiCaller(meta)) {
+    return {
+      ok: false,
+      message: "采纳 / 归档 / 拒绝 / 归属只能由本插件的设置页面发起，已拒绝非设置页来源的调用。",
+    };
+  }
   const { memory, archive, queue } = stores();
   const action = String(args.action ?? "");
   const project = typeof args.project === "string" && args.project !== "" ? args.project : null;
@@ -738,27 +763,34 @@ export async function reviewUiAction(args: ReviewUiArgs): Promise<Record<string,
     }
     const ids = normalizeIds(args.ids);
     if (ids.length === 0) return { ok: false, message: "请提供要处理的条目 id（来自列表）。" };
+    const verb = action === "reject" ? "拒绝" : action === "approve" ? "采纳" : "归档";
     return await queue.update(async (all) => {
       const kept: Suggestion[] = [];
-      const report: string[] = [];
+      const done: string[] = [];
+      const mismatch: string[] = [];
+      const failed: string[] = [];
+      const notes: string[] = [];
       for (const entry of all) {
         if (!ids.includes(entry.id)) {
           kept.push(entry);
           continue;
         }
         if (!inScope(entry, project) || entryBucket(entry) !== entryProject) {
-          report.push(`${entry.id} 所属项目与页面不一致，已跳过（请刷新页面重试）`);
+          mismatch.push(entry.id);
+          notes.push(`${entry.id} 所属项目与页面不一致，已跳过（请刷新页面重试）`);
           kept.push(entry);
           continue;
         }
         if (action === "reject") {
-          report.push(`${entry.id} 已拒绝`);
+          done.push(entry.id);
+          notes.push(`${entry.id} 已拒绝`);
           continue;
         }
         // Suggestions whose origin is unknown must first be assigned by the
         // user (or rejected); never write them into a shared/ambiguous project.
         if (entryBucket(entry) === UNASSIGNED) {
-          report.push(`${entry.id} 来源项目不明，请先确认归属或直接拒绝`);
+          mismatch.push(entry.id);
+          notes.push(`${entry.id} 来源项目不明，请先确认归属或直接拒绝`);
           kept.push(entry);
           continue;
         }
@@ -769,20 +801,42 @@ export async function reviewUiAction(args: ReviewUiArgs): Promise<Record<string,
         };
         if (action === "approve") {
           const result = await memory.add(entry.target, entry.content, entryBinding);
-          report.push(`${entry.id} ${result.ok ? "已写入" : "失败：" + result.message}`);
-          if (!result.ok) kept.push(entry);
+          if (result.ok) {
+            done.push(entry.id);
+            notes.push(`${entry.id} 已写入`);
+          } else {
+            failed.push(entry.id);
+            notes.push(`${entry.id} 失败：${result.message}`);
+            kept.push(entry);
+          }
         } else {
           const result = await archive.append(entry.target, entry.content, entryBinding);
-          report.push(`${entry.id} ${result.ok ? "已归档" : "失败：" + result.message}`);
-          if (!result.ok) kept.push(entry);
+          if (result.ok) {
+            done.push(entry.id);
+            notes.push(`${entry.id} 已归档`);
+          } else {
+            failed.push(entry.id);
+            notes.push(`${entry.id} 失败：${result.message}`);
+            kept.push(entry);
+          }
         }
       }
+      const missing = ids.filter((id) => !all.some((entry) => entry.id === id));
       const remaining = kept.filter((entry) => inScope(entry, project)).length;
+      const skipped = mismatch.length + failed.length + missing.length;
+      // The receipt reports what actually happened: nothing handled ⇒ not a success.
+      const headline = done.length === 0
+        ? `没有${verb}任何条目（项目不一致 ${mismatch.length} 条 / 写入失败 ${failed.length} 条 / 未找到 ${missing.length} 条）。`
+        : `已${verb} ${done.length} 条` +
+          (skipped > 0 ? `，跳过 ${skipped} 条（项目不一致 ${mismatch.length} / 写入失败 ${failed.length} / 未找到 ${missing.length}）` : "") +
+          `，剩余 ${remaining} 条。`;
       return {
         entries: kept,
-        result: action === "reject"
-          ? { ok: true, message: `已拒绝所选条目，剩余 ${remaining} 条。`, items: remaining }
-          : { ok: true, message: `${report.join("\n")}\n剩余 ${remaining} 条。`, items: remaining },
+        result: {
+          ok: done.length > 0,
+          message: [headline, ...notes].join("\n"),
+          items: remaining,
+        },
       };
     });
   } catch (error) {
@@ -825,6 +879,19 @@ export async function noteUserTurn(chatId: string): Promise<void> {
 
 export interface SnapshotRequest {
   chatId: string;
+  /** Authoritative workspace path of THIS turn (from the compose hook payload), if any. */
+  workspacePath?: string;
+}
+
+/**
+ * Binding for the snapshot of this turn: the workspace path the compose hook
+ * reported is authoritative (the cached settings.binding is only written at
+ * the finalize stage of the previous turn, i.e. after the project switch).
+ */
+function snapshotBinding(request: SnapshotRequest): Binding | null {
+  const workspacePath = typeof request.workspacePath === "string" ? request.workspacePath.trim() : "";
+  if (workspacePath !== "") return { base: workspacePath, workspace: true };
+  return null;
 }
 
 /** Composes the memory snapshot injected into the system prompt. */
@@ -835,7 +902,18 @@ export async function composeSnapshot(request: SnapshotRequest): Promise<string>
     const config = await settings();
     if (!config.memoryEnabled) return "";
     const { memory, todo } = stores();
-    const binding = await bindingFor(request.chatId);
+    const fresh = snapshotBinding(request);
+    if (fresh !== null) {
+      // Record the binding as early as the compose stage so the settings page
+      // and later hooks see the project the user just switched to. A write
+      // failure never blocks the snapshot.
+      try {
+        await recordBinding({ chatId: request.chatId, base: fresh.base, workspace: true });
+      } catch {
+        // ignore
+      }
+    }
+    const binding = fresh ?? (await bindingFor(request.chatId));
     const effectiveBinding: Binding = binding.workspace ? binding : { base: config.localBase, workspace: false };
     let dueTodos: string[] | undefined;
     if (config.todoEnabled) {
@@ -868,6 +946,8 @@ export interface SettingsView {
   /** Summary jobs waiting for the background model call. */
   pendingSummary: number;
   summaryErrors: string[];
+  /** Failed summary jobs with their ids (so the page can delete one). */
+  failedJobs?: { id: string; error: string }[];
   counts: Record<string, number>;
   today: string;
   /** Project directory selected in the settings page ("_local" when none). */
@@ -897,6 +977,7 @@ export async function readSettings(): Promise<SettingsView> {
     pending,
     pendingSummary: (config.jobs ?? []).length,
     summaryErrors: (config.jobs ?? []).filter((job) => job.error !== null).map((job) => job.error as string),
+    failedJobs: (config.jobs ?? []).filter((job) => job.error !== null).map((job) => ({ id: job.id, error: job.error as string })),
     counts,
     today: startOfDay(),
     project: projectDirOf(binding),
@@ -1063,7 +1144,27 @@ export async function enqueueSummary(request: SummaryEnqueueRequest): Promise<vo
   }
   if (bounded.length === 0) return;
   if ((config.jobs ?? []).some((job) => job.id === id)) return;
-  const next = [...(config.jobs ?? []), { id, chatId: request.chatId, timestamp: request.timestamp, turns: bounded, summary: null, error: null, createdAt: Date.now() }];
+  // Fix the project this job belongs to at enqueue time: a retry after the
+  // chat switches workspace must still write into the original project.
+  const binding = await bindingFor(request.chatId);
+  const jobBinding: SummaryJobBinding = {
+    base: binding.base,
+    workspace: binding.workspace,
+    projectDir: projectDirOf(binding),
+  };
+  const next = [
+    ...(config.jobs ?? []),
+    {
+      id,
+      chatId: request.chatId,
+      timestamp: request.timestamp,
+      turns: bounded,
+      summary: null,
+      error: null,
+      createdAt: Date.now(),
+      binding: jobBinding,
+    },
+  ];
   // Bounded queue: the 60s clock handles one job per tick. Only evict the
   // oldest pending jobs — failed (retryable) jobs, retried jobs awaiting
   // completion, and the job currently being processed are never dropped.
@@ -1113,12 +1214,21 @@ export async function runSummaryJob(): Promise<void> {
     jobId = job.id;
     activeJobId = job.id;
     const { memory } = stores();
-    const binding = await bindingFor(job.chatId);
+    // The job's own project binding is authoritative: never re-resolve from
+    // the chat's current workspace, which may have been switched since enqueue.
+    if (job.binding === undefined || job.binding === null || typeof job.binding.projectDir !== "string" || job.binding.projectDir === "") {
+      throw new Error("任务缺少项目绑定，无法安全写入，请删除该任务。");
+    }
+    const binding: Binding = {
+      base: job.binding.base,
+      workspace: job.binding.workspace === true,
+      projectDir: job.binding.projectDir,
+    };
     const marker = jobMarker(job.id);
     let summary = job.summary;
     if (summary === null) {
       if (job.turns.length === 0) {
-        throw new Error("缺少原对话片段，无法生成总结；请在设置页直接删除该任务或重新触发一次回复。");
+        throw new Error("缺少原对话片段，无法生成总结；可在设置页删除该失败任务，或重新触发一次回复。");
       }
       const result = await Tools.Chat.call({
         functionType: "MEMORY",
@@ -1230,6 +1340,30 @@ export async function retrySummaryJobs(): Promise<SettingsView> {
   return readSettings();
 }
 
+/**
+ * Deletes failed (unrecoverable) summary jobs from the queue (settings page).
+ * Pending / retained jobs are never touched; returns how many were removed.
+ */
+export async function deleteFailedSummaryJobs(ids?: string[]): Promise<SettingsView & { removed?: number; deleteMessage?: string }> {
+  const config = await settings();
+  const jobs = config.jobs ?? [];
+  const wanted = Array.isArray(ids) && ids.length > 0 ? new Set(ids.map((id) => String(id))) : null;
+  const removable = jobs.filter(
+    (job) => job.error !== null && (wanted === null || wanted.has(job.id)) && job.id !== activeJobId,
+  );
+  if (removable.length > 0) {
+    const drop = new Set(removable.map((job) => job.id));
+    config.jobs = jobs.filter((job) => !drop.has(job.id));
+    await PluginConfig.flush(config);
+  }
+  const view = await readSettings();
+  return {
+    ...view,
+    removed: removable.length,
+    deleteMessage: removable.length > 0 ? `已删除 ${removable.length} 个失败任务。` : "没有可删除的失败任务（只删除失败的任务）。",
+  };
+}
+
 /** Registers all main-runtime IPC handlers. Called once from main.ts. */
 export function installMainRuntime(): void {
   ToolPkg.ipc.on<{ request: MemoryToolArgs; chatId: string | null }, Record<string, unknown>>(
@@ -1246,7 +1380,7 @@ export function installMainRuntime(): void {
   );
   // Settings-page-only channel: approve / archive / reject live here and are
   // never reachable through the model-facing tool channel above.
-  ToolPkg.ipc.on<ReviewUiArgs, Record<string, unknown>>(IPC.reviewUi, async (payload) => reviewUiAction(payload));
+  ToolPkg.ipc.on<ReviewUiArgs, Record<string, unknown>>(IPC.reviewUi, async (payload, meta) => reviewUiAction(payload, meta));
   ToolPkg.ipc.on<{ chatId: string; base?: string | null; workspace?: boolean }, void>(IPC.binding, async (payload) => {
     await recordBinding(payload);
   });
@@ -1254,11 +1388,12 @@ export function installMainRuntime(): void {
     await noteUserTurn(payload.chatId);
   });
   ToolPkg.ipc.on<SnapshotRequest, string>(IPC.snapshot, async (payload) => composeSnapshot(payload));
-  ToolPkg.ipc.on<{ action: string; patch?: Partial<SettingsView> }, SettingsView>(
+  ToolPkg.ipc.on<{ action: string; patch?: Partial<SettingsView>; ids?: string[] }, SettingsView>(
     IPC.settings,
     async (payload) => {
       if (payload.action === "save" && payload.patch !== undefined) return saveSettings(payload.patch);
       if (payload.action === "retry") return retrySummaryJobs();
+      if (payload.action === "deleteJobs") return (await deleteFailedSummaryJobs(payload.ids)) as SettingsView;
       return readSettings();
     },
   );

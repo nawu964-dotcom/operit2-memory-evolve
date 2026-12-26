@@ -34,9 +34,13 @@ async function onMemorySnapshot(event) {
         return null;
     if (typeof payload.systemPrompt !== "string")
         return null;
+    // The compose stage runs before the finalize stage writes the binding, so a
+    // project switch would otherwise inject the previous project's memory for one
+    // turn. The hook payload carries this turn's authoritative workspace path.
+    const workspacePath = typeof payload.workspacePath === "string" ? payload.workspacePath : "";
     let snapshot = "";
     try {
-        snapshot = await ToolPkg.ipc.call(runtime_js_1.IPC.snapshot, { chatId: payload.chatId }, { targetRuntime: "main" });
+        snapshot = await ToolPkg.ipc.call(runtime_js_1.IPC.snapshot, { chatId: payload.chatId, workspacePath }, { targetRuntime: "main" });
     }
     catch {
         // A failed snapshot must never break the prompt compose hook.

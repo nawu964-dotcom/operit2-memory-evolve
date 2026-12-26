@@ -12,7 +12,7 @@
 
 ## 下载
 
-- **最新版 [v1.0.7](https://github.com/nawu964-dotcom/operit2-memory-evolve/releases/download/v1.0.7/com.operit.memory_evolve-1.0.7.toolpkg)** — `com.operit.memory_evolve-1.0.7.toolpkg`
+- **最新版 [v1.0.7](https://github.com/nawu964-dotcom/operit2-memory-evolve/releases/download/v1.0.8/com.operit.memory_evolve-1.0.8.toolpkg)** — `com.operit.memory_evolve-1.0.8.toolpkg`
 - 全部版本：[Releases](https://github.com/nawu964-dotcom/operit2-memory-evolve/releases)
 
 SHA256 与字节数写在对应 Release 说明里。
@@ -62,6 +62,18 @@ SUGGESTIONS.jsonl              待确认队列
 ```
 
 没有绑定工作区的会话共用 `projects/_local/`。
+
+## v1.0.8 更新内容
+
+### 修复（跨工作区记忆隔离 + 第四轮市场审核意见）
+
+1. 切换工作区后第一轮快照即用新项目：`onMemorySnapshot` 把当轮 `workspacePath` 传给快照，`composeSnapshot` 优先用它解析绑定并提前写回 `settings.bindings[chatId]`，不再用上一轮 finalize 才写入的缓存绑定。
+2. 自动日志总结固定写入入队时的项目：`SummaryJob` 入队时记录 `binding { base, workspace, projectDir }`，`runSummaryJob()` 不再按当前会话绑定解析；换工作区后重试仍写原项目原文件；缺少绑定的旧任务报错但不落当前绑定。
+3. 设置页记忆删除与队列操作都发送列表加载时的项目（`trackProject` / `itemsProject`），项目切换时清空旧列表与旧队列（`src/pageState.ts` 纯函数规则）。
+4. 队列回执反映实际结果：全部条目因项目不一致 / 来源不明 / 写入失败 / 未找到而未处理时返回 `ok:false`；部分处理时报告「已处理 N 条，跳过 M 条」。
+5. 设置页每个失败总结任务提供「删除该失败任务」（新增 IPC `memory_evolve.settings { action: "deleteJobs", ids }`），只删 `error` 非空的任务，不影响 pending / retained。
+6. `reviewUi` 入口增加来源校验：`meta.callerContextKey` 必须是本包 Compose DSL UI 上下文，工具 / sandbox / 主运行时调用一律拒绝。
+7. 新增 `tests/ipc.test.js`：模拟宿主 `ToolPkg.ipc.on/call` 走完整 IPC 流程验证设置页通道（list / approve / archive / reject / assign / browse 删除 / settings save / retry / deleteJobs / snapshot）。
 
 ## v1.0.7 更新内容
 
@@ -164,9 +176,9 @@ cd ../../../.. && python3 build_toolpkg.py   # 打包并校验文档版本一致
 
 | 位置 | 形式 |
 | --- | --- |
-| `manifest.json` → `version` | `1.0.7` |
-| git tag | `v1.0.7` |
-| Release 附件名 | `com.operit.memory_evolve-1.0.7.toolpkg` |
+| `manifest.json` → `version` | `1.0.8` |
+| git tag | `v1.0.8` |
+| Release 附件名 | `com.operit.memory_evolve-1.0.8.toolpkg` |
 
 自查：
 
@@ -180,7 +192,7 @@ ls artifacts/*.toolpkg
 
 | 插件 | ID | 版本 | 说明 |
 | --- | --- | --- | --- |
-| [记忆进化](plugins/packages/external/com.operit.memory_evolve/README.md) | `com.operit.memory_evolve` | 1.0.7 | 五轨长期记忆、四轨待办与记忆审查队列 |
+| [记忆进化](plugins/packages/external/com.operit.memory_evolve/README.md) | `com.operit.memory_evolve` | 1.0.8 | 五轨长期记忆、四轨待办与记忆审查队列 |
 
 ## 反馈
 

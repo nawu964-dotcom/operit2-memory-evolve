@@ -1,7 +1,7 @@
 {
   "name": "com.operit.memory_evolve",
   "private": true,
-  "version": "1.0.7",
+  "version": "1.0.8",
   "scripts": {
     "build": "tsc -p tsconfig.json"
   },
